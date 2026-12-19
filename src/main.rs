@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod board;
 mod engine;
+mod keyboard;
 mod model;
 mod window;
 use base64::{Engine, engine::general_purpose::STANDARD};

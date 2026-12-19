@@ -199,7 +199,8 @@ impl Session {
             }
             return Err("请先为该方案选择灯光或电源设置".into());
         }
-        if p.light.is_some() {
+        if let Some(l) = &p.light {
+            self.board.keyboard.check(l)?;
             guard(false)?;
         }
         if let Some(n) = p.power {
@@ -385,7 +386,10 @@ impl Session {
         }
         match op {
             "ready" => {
-                let cfg = load("config.json").or_else(|_| load("config.bak")).ok();
+                let mut cfg = load("config.json").or_else(|_| load("config.bak")).ok();
+                if let Some(c) = &mut cfg {
+                    self.board.keyboard.migrate(c);
+                }
                 self.send(json!({"type":"init","info":self.board.info,"layouts":self.board.maps,"config":cfg}));
                 self.status();
                 self.state()
@@ -393,14 +397,16 @@ impl Session {
             "validate" => {
                 let mut config: Config =
                     serde_json::from_value(m["config"].clone()).map_err(|_| "无法解析配置文件")?;
+                self.board.keyboard.migrate(&mut config);
                 config.check()?;
                 config.hotkeys = false;
                 config.start_hidden = false;
                 self.send(json!({"type":"validated","config":config}));
             }
             "save" => {
-                let cfg: Config =
+                let mut cfg: Config =
                     serde_json::from_value(m["config"].clone()).map_err(|_| "配置格式不完整")?;
+                self.board.keyboard.migrate(&mut cfg);
                 store(&cfg)?;
                 if self.auto {
                     self.auto = false;
@@ -410,7 +416,8 @@ impl Session {
                 self.send(json!({"type":"saved","config":self.config}));
             }
             "recover" => {
-                let cfg = load("config.bak")?;
+                let mut cfg = load("config.bak")?;
+                self.board.keyboard.migrate(&mut cfg);
                 store(&cfg)?;
                 self.stop()?;
                 self.config = cfg;
@@ -451,6 +458,11 @@ impl Session {
             "testLamp" => {
                 let light: Light =
                     serde_json::from_value(m["light"].clone()).map_err(|_| "灯位格式错误")?;
+                if self.board.keyboard.restricted(light.device)
+                    && self.board.keyboard != crate::keyboard::Keyboard::PerKey
+                {
+                    return Err("当前键盘不支持单灯试色".into());
+                }
                 let map = light.custom.as_ref().ok_or("请先创建自定义映射")?;
                 if map.keys.len() != 1
                     || light.zones.len() != 1
@@ -561,16 +573,18 @@ impl Session {
     }
 }
 pub fn worker(rx: Receiver<Value>, proxy: EventLoopProxy<Value>) {
-    let config = load("config.json")
+    let mut config = load("config.json")
         .or_else(|_| load("config.bak"))
         .unwrap_or(Config {
             interval: 1500,
             ..Default::default()
         });
+    let board = Board::open(config.disks);
+    board.keyboard.migrate(&mut config);
     let now = Instant::now();
     let mut s = Session {
         calibration: None,
-        board: Board::open(config.disks),
+        board,
         config,
         proxy,
         start: now,

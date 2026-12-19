@@ -497,25 +497,87 @@ try {
   });
   for (let i = 0; i < 7; i++) await click("go:" + i);
   await p.evaluate(() => {
-    info.devices = [
-      { id: 224540480, api: 5, name: "" },
-      { id: 410781009, api: 4, name: "AW-ELC" },
-    ];
-    cfg = defaults();
-    mappingOpen = false;
+    const device = 0x187c0551;
+    const keyboard = {
+      kind: "single",
+      device,
+      zones: 1,
+      layout: {
+        device,
+        model: "Dell G16 7630",
+        name: "整键背光",
+        width: 1,
+        keys: [{ id: 0, name: "整键", pos: 0, vk: 0, flags: 0 }],
+      },
+    };
+    const machine = {
+      ...info,
+      cpu: "i7-13650HX",
+      keyboard,
+      devices: [
+        { id: 0x0d623740, api: 5, name: "" },
+        { id: device, api: 4, name: "Alienware AW-ELC" },
+      ],
+    };
+    window.receive({ type: "init", info: machine, layouts });
+    window.cmds = [];
     go(1);
   });
-  assert.equal(await p.evaluate(() => light()), null);
-  assert.match(await p.locator("main").innerText(), /已识别 G16 7630/);
   assert.equal(await permission.innerText(), "以管理员身份运行");
-  await p.evaluate(() => (window.cmds = []));
-  await click("useG16");
+  assert.equal(await p.evaluate(() => light()), null);
+  assert.match(await p.locator("main").innerText(), /单区 RGB/);
+  assert.equal(await p.locator("[data-act=lights]").count(), 0);
+  await p.locator("[data-val=wholeEnabled]").click();
+  await select("z.effect", "breath");
+  await click("color:#62b6ff");
   const g16 = await p.evaluate(() => structuredClone(light()));
-  assert.equal(g16.device, 0x0d623740);
-  assert.equal(g16.custom.device, g16.device);
-  assert.equal(g16.custom.keys.find((k) => k.name === "DELETE").vk, 46);
-  assert.ok(g16.custom.keys.every((k) => k.vk <= 254));
-  assert.equal(g16.custom.keys.find((k) => k.name === "W").id, 43);
+  assert.equal(g16.device, 0x187c0551);
+  assert.equal(g16.custom.keys.length, 1);
+  assert.deepEqual(g16.zones[0].ids, []);
+  assert.equal(g16.zones[0].a, "#62b6ff");
+  assert.equal(
+    await p
+      .locator(
+        "#mapEditor,[data-led],[data-act=addZone],[data-val=layout],[data-act=labels],[data-val='l.hardware'],[data-val='l.indicators']",
+      )
+      .count(),
+    0,
+  );
+  const choices = await p
+    .locator("[data-val='z.effect'] option")
+    .evaluateAll((opts) => opts.map((o) => o.value));
+  for (const bad of ["key", "wave", "grid", "stars", "radial"])
+    assert.ok(!choices.includes(bad));
+  for (const w of [850, 1190, 1440]) {
+    await p.setViewportSize({ width: w, height: w === 850 ? 600 : 790 });
+    assert.ok(
+      await p.evaluate(
+        () =>
+          document.querySelector("main").scrollWidth <=
+          document.querySelector("main").clientWidth + 2,
+      ),
+    );
+    assert.equal(await p.locator(".whole-preview").count(), 1);
+    const bounds = await p.locator(".whole-preview svg").boundingBox();
+    assert.ok(bounds.width > 235 && bounds.height > 72, JSON.stringify(bounds));
+    const unclipped = await p.locator(".whole-preview svg").evaluate((svg) => {
+      const keys = svg.getBBox();
+      const box = svg.viewBox.baseVal;
+      return (
+        keys.x >= box.x &&
+        keys.y >= box.y &&
+        keys.x + keys.width <= box.x + box.width &&
+        keys.y + keys.height <= box.y + box.height
+      );
+    });
+    assert.ok(unclipped, `Keyboard preview cropped at ${w}px`);
+    await p.locator("main").evaluate((el) => (el.scrollTop = 0));
+    await p.screenshot({ path: path.join(root, `whole-${w}.png`) });
+  }
+  await p.setViewportSize({ width: 1190, height: 790 });
+  await click("lights");
+  assert.match(await p.locator("dialog").innerText(), /整块键盘将同步变色/);
+  await click("cancel");
   assert.equal(
     await p.evaluate(() =>
       window.cmds.some((m) =>
@@ -533,29 +595,46 @@ try {
     ),
     ["save", "switchPermission"],
   );
+  await click("go:0");
+  assert.equal(await p.locator(".whole-preview").count(), 1);
+  assert.equal(await p.locator("[data-led]").count(), 0);
+  await click("go:5");
+  assert.match(await p.locator("main").innerText(), /单区 RGB/);
+  assert.doesNotMatch(await p.locator("main").innerText(), /组布局|AW-ELC/);
+  await click("go:6");
+  assert.doesNotMatch(await p.locator("main").innerText(), /WASD|新增灯区/);
+  await click("go:1");
   await p.evaluate(() => {
-    info.model = "Dell G15 5530";
-    window.receive({ type: "init", info, layouts });
+    window.receive({
+      type: "init",
+      info: { ...info, keyboard: { kind: "unknown" } },
+      layouts,
+      config: cfg,
+    });
   });
-  assert.equal(await p.locator("[data-act=useG16]").count(), 0);
-  await p.evaluate(() => {
-    info.model = "Dell G16 7630";
-    info.devices[0].api = 4;
-    window.receive({ type: "init", info, layouts });
-  });
-  assert.equal(await p.locator("[data-act=useG16]").count(), 0);
-  await p.evaluate(() => {
-    info.devices[0].api = 5;
-    window.receive({ type: "init", info, layouts });
-    go(1);
-  });
-  console.log(
-    "PASS: no startup smoke, admin/normal, cancel, dirty save, active control, G16 3740 mapping guards",
+  assert.equal(
+    await p.locator("[data-act=lights], #mapEditor, [data-led]").count(),
+    0,
   );
+  assert.match(await p.locator("main").innerText(), /暂停灯光/);
+  await p.evaluate(() => {
+    const machine = {
+      ...info,
+      model: "Dell G15 5530",
+      keyboard: null,
+      devices: [{ id: 224540480, api: 5, name: "" }],
+    };
+    window.receive({ type: "init", info: machine, layouts });
+    mappingOpen = false;
+    render();
+  });
   await p.locator("#mapEditor summary").click();
   await click("makeMap");
   await click("insertKey");
   assert.equal(await p.evaluate(() => light().custom.device), 224540480);
+  console.log(
+    "PASS: single-zone G16, whole RGB, blocked unknown, unrelated keyboard, permission switch",
+  );
   assert.deepEqual(errors, []);
   console.log(
     "PASS: pages, viewport, lighting, fan curves, alarms, profiles, no write on save/cancel/conflict, no device fallback",

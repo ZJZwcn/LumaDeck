@@ -1,3 +1,4 @@
+use crate::keyboard::Keyboard;
 use crate::model::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -7,6 +8,7 @@ unsafe extern "C" {
     fn close_board();
     fn read_board(op: i32, i: i32, name: *mut u8) -> i32;
     fn write_board(op: i32, i: i32, val: i32) -> i32;
+    fn paint_whole(r: u8, g: u8, b: u8, brightness: i32) -> i32;
     fn paint(id: u32, data: *const u8, count: i32, br: i32, fx: i32, tempo: i32) -> i32;
     fn perf(disk: *mut f64, gpu: *mut f64);
     fn perf_extra(kind: i32, values: *mut f64) -> i32;
@@ -143,6 +145,7 @@ fn identify_g_series() {
     assert!(is_dell_g("", "Dell G16 7630"));
 }
 pub struct Board {
+    pub keyboard: Keyboard,
     pub info: Value,
     pub maps: Vec<Layout>,
     pub fans: usize,
@@ -172,9 +175,15 @@ impl Board {
         let dell_g = is_dell_g(&string(&vendor), &string(&model));
         let maps = layouts();
         let mut devs = vec![];
+        let mut elc = None;
+        let g16 = dell_g && crate::keyboard::is_7630(&string(&model));
         for i in 0..read(1, 0) as usize {
             let (id, name) = field(2, i);
-            devs.push(json!({"id":id as u32,"name":name,"api":read(3,i)}));
+            let api = read(3, i);
+            if g16 && id as u32 == crate::keyboard::ELC && api == 4 {
+                elc = Some(read(22, i));
+            }
+            devs.push(json!({"id":id as u32,"name":name,"api":api}));
         }
         let modes: Vec<_> = (0..read(5, 0).max(0) as usize)
             .map(|i| read(6, i))
@@ -188,8 +197,10 @@ impl Board {
             temps.push(id.clone());
             sensors.push(json!({"id":id,"name":name,"type":sid>>8}));
         }
-        let info = json!({"model":string(&model),"dellG":dell_g,"cpu":string(&cpu),"devices":devs,"modes":modes,"fans":fans,"sensors":sensors,"admin":read(4,0)>0,"firmware":read(0,0)==1,"gmode":read(8,0)==1,"tccMax":read(16,0),"offset":read(17,0),"startup":unsafe{autostart(-1)}==1,"maxrpm":(0..fans).map(|i|read(11,i)).collect::<Vec<_>>()});
+        let keyboard = Keyboard::detect(g16, &devs, elc);
+        let info = json!({"keyboard":keyboard.description(),"model":string(&model),"dellG":dell_g,"cpu":string(&cpu),"devices":devs,"modes":modes,"fans":fans,"sensors":sensors,"admin":read(4,0)>0,"firmware":read(0,0)==1,"gmode":read(8,0)==1,"tccMax":read(16,0),"offset":read(17,0),"startup":unsafe{autostart(-1)}==1,"maxrpm":(0..fans).map(|i|read(11,i)).collect::<Vec<_>>()});
         Self {
+            keyboard,
             info,
             maps,
             fans,
@@ -351,6 +362,7 @@ impl Board {
         }
     }
     pub fn frame(&mut self, l: &Light, t: f32, dim: bool, off: bool) -> Res<()> {
+        self.keyboard.check(l)?;
         let layout = l.resolve(&self.maps)?;
         let api = self.info["devices"]
             .as_array()
@@ -398,6 +410,17 @@ impl Board {
                 }
                 input.screen.push(sum)
             }
+            if self.keyboard == Keyboard::Single && l.device == crate::keyboard::ELC {
+                let avg = std::array::from_fn(|channel| {
+                    (input
+                        .screen
+                        .iter()
+                        .map(|rgb| u16::from(rgb[channel]))
+                        .sum::<u16>()
+                        / input.screen.len() as u16) as u8
+                });
+                input.screen = vec![avg];
+            }
         }
         if has("key") {
             input.down = layout
@@ -417,19 +440,27 @@ impl Board {
         } as i32
             * 255
             / 100;
-        let sent = unsafe {
-            paint(
-                l.device,
-                data.as_ptr().cast(),
-                data.len() as i32,
-                if self.last_light == Some((l.device, br)) {
-                    -1
-                } else {
-                    br
-                },
-                l.hardware as i32,
-                l.zones[0].speed as i32,
-            )
+        let brightness = if self.last_light == Some((l.device, br)) {
+            -1
+        } else {
+            br
+        };
+        let sent = if self.keyboard == Keyboard::Single && l.device == crate::keyboard::ELC {
+            let [[0, r, g, b]] = data.as_slice() else {
+                return Err("整键背光只允许一种颜色".into());
+            };
+            unsafe { paint_whole(*r, *g, *b, brightness) }
+        } else {
+            unsafe {
+                paint(
+                    l.device,
+                    data.as_ptr().cast(),
+                    data.len() as i32,
+                    brightness,
+                    l.hardware as i32,
+                    l.zones[0].speed as i32,
+                )
+            }
         };
         if sent <= 0 {
             return Err("未收到灯光接口成功响应，请检查设备连接或灯效支持".into());

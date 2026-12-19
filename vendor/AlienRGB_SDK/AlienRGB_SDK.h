@@ -164,6 +164,8 @@ namespace AlienRGB_SDK {
 			};
 			DWORD devID = 0;
 		};
+		int QueryElcPlatform() const;
+        bool SetWholeBacklight(BYTE r, BYTE g, BYTE b, int brightness);
 		int version = API_UNKNOWN; // interface version, will stay at API_UNKNOWN if not initialized
 		byte bright = 64; // Last brightness set for device
 		string description; // device description

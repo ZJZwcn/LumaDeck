@@ -52,6 +52,10 @@ int read_board(int op,int i,char* name){
     }
     if(op==3 && unsigned(i)<b->usb.fxdevs.size())return b->usb.fxdevs[i].dev->version;
     if(op==4)return IsUserAnAdmin();
+    if(op==22 && unsigned(i)<b->usb.fxdevs.size()) {
+        auto* dev=b->usb.fxdevs[i].dev;
+        return dev ? dev->QueryElcPlatform() : -1;
+    }
     if(!b->supported)return -1;
     switch(op){
         case 5:return (int)f.powers.size();
@@ -81,6 +85,10 @@ int write_board(int op,int i,int val) {
     if(op==3 && f.isTcc && val>=f.maxTCC-f.maxOffset && val<=f.maxTCC)return f.SetTCC(val);
     if(op==4 && f.isXMP && val>=0 && val<=2)return f.SetXMP(val);
     return -1;
+}
+int paint_whole(unsigned char r, unsigned char g, unsigned char blue, int brightness) {
+    auto* d=b->usb.GetDeviceById((DWORD)0x187c0551);
+    return d && d->dev && d->dev->SetWholeBacklight(r,g,blue,brightness);
 }
 int paint(unsigned id,const unsigned char* data,int count,int brightness,int fx,int tempo){
     auto d=b->usb.GetDeviceById((DWORD)id);if(!d || !d->dev || count<1 || count>256)return -1;

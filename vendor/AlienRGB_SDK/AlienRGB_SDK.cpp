@@ -807,7 +807,30 @@ namespace AlienRGB_SDK {
 		return false;
 	}
 
-	BYTE Functions::GetDeviceStatus() {
+	// AW-ELC query only. Windows prefixes the 33-byte report with report ID 0.
+    // Return platform (big endian) + count, never infer a count from the USB ID.
+    int Functions::QueryElcPlatform() const {
+        if (version != API_V4 || devID != 0x187c0551 || !devHandle || length != 34) return -1;
+        BYTE request[34]{0, 3, 0x20, 2}, response[34]{};
+        if (!HidD_SetOutputReport(devHandle, request, sizeof request) ||
+            !HidD_GetInputReport(devHandle, response, sizeof response) ||
+            response[0] != 0 || response[1] != 0x83 || response[2] != 0x20 || response[3] != 2)
+            return -1;
+        return (response[4] << 16) | (response[5] << 8) | response[6];
+    }
+
+    // Immediate, volatile color only. Do not start, delete or save a device animation.
+    bool Functions::SetWholeBacklight(BYTE r, BYTE g, BYTE b, int brightness) {
+        if (version != API_V4 || devID != 0x187c0551 || !devHandle || length != 34) return false;
+        if (brightness >= 0) {
+            if (brightness > 255 || QueryElcPlatform() != 0x0e0b01) return false;
+            const BYTE dim = static_cast<BYTE>(100 - (brightness * 100 + 127) / 255);
+            if (!PrepareAndSend(COMMV4_turnOn, {{3, {dim, 0, 1, 0}}})) return false;
+        }
+        return PrepareAndSend(COMMV4_setOneColor, {{3, {r, g, b, 0, 1, 0}}});
+    }
+
+    BYTE Functions::GetDeviceStatus() {
 
 		byte buffer[MAX_BUFFERSIZE];
 		//DWORD written;
