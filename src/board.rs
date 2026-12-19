@@ -221,6 +221,7 @@ pub struct Board {
     pub old_boost: Vec<i32>,
     pub last: Vec<u8>,
     pub last_light: Option<(u32, i32)>,
+    pub whole_rgb: Option<[u8; 3]>,
     pub temps: Vec<String>,
 }
 impl Drop for Board {
@@ -278,6 +279,7 @@ impl Board {
             old_boost: vec![],
             last: vec![],
             last_light: None,
+            whole_rgb: None,
             temps,
         }
     }
@@ -537,7 +539,9 @@ impl Board {
                 .collect()
         }
         let data = l.render(layout, &input)?;
-        let br = if off {
+        let br = if off
+            || (self.keyboard == Keyboard::Single && l.device == crate::keyboard::ELC && has("off"))
+        {
             0
         } else if dim {
             l.brightness.min(l.dim)
@@ -555,8 +559,15 @@ impl Board {
             let [[0, r, g, b]] = data.as_slice() else {
                 return Err("整键背光只允许一种颜色".into());
             };
-            unsafe { paint_whole(*r, *g, *b, brightness) }
+            let color = [*r, *g, *b];
+            if brightness < 0 && self.whole_rgb == Some(color) {
+                return Ok(());
+            }
+            let result = unsafe { paint_whole(*r, *g, *b, brightness) };
+            self.whole_rgb = (result > 0).then_some(color);
+            result
         } else {
+            self.whole_rgb = None;
             unsafe {
                 paint(
                     l.device,

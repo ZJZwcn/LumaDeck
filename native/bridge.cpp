@@ -173,7 +173,11 @@ static LRESULT CALLBACK callback(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWOR
             SetForegroundWindow(h);command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,h,nullptr);DestroyMenu(menu);
         }return 0;
     }
-    if(msg==WM_HOTKEY){command=(int)w;return 0;}
+    if(msg==WM_HOTKEY && w>=100 && w<=127){
+        if(w==126 && (HIWORD(l)!=VK_F17 || LOWORD(l)!=0))return 0;
+        if(command!=12 && command!=13) command=(int)w;
+        return 0;
+    }
     if(msg==WM_POWERBROADCAST && w==PBT_APMSUSPEND)command=12;
     if(msg==taskbar && taskbar)for(auto& kv:icons)Shell_NotifyIconW(NIM_ADD,&kv.second);
     return DefSubclassProc(h,msg,w,l);
@@ -198,9 +202,33 @@ void tray_icon(int id,int value,int color,int inv,const wchar_t* tip){
     wcsncpy_s(n.szTip,tip,_TRUNCATE);Shell_NotifyIconW(add?NIM_ADD:NIM_MODIFY,&n);
 }
 void tray_finish(){while(!icons.empty())tray_icon(icons.begin()->first,0,0,0,nullptr);RemoveWindowSubclass(panel,callback,79);}
+// Dell's Fn + F9 is delivered as F17. Never intercept a regular F9 press.
+int game_key(int enable){
+    UnregisterHotKey(panel,126);
+    return !enable || RegisterHotKey(panel,126,MOD_NOREPEAT,VK_F17);
+}
+// Used only by --widget-test: the test process has no hardware worker.
+int game_route_test(){
+    if(!panel)return 0;
+    command=0;
+    SendMessageW(panel,WM_HOTKEY,126,MAKELPARAM(0,VK_F9));
+    const bool ignored=tray_next()==0;
+    SendMessageW(panel,WM_HOTKEY,126,MAKELPARAM(0,VK_F17));
+    return tray_next()==126 && ignored;
+}
+void game_notice(const wchar_t* text,int failed){
+    auto icon=icons.find(0);if(icon==icons.end())return;
+    auto data=icon->second;
+    data.uFlags=NIF_INFO|NIF_REALTIME;
+    data.dwInfoFlags=(failed?NIIF_WARNING:NIIF_INFO)|NIIF_NOSOUND;
+    wcscpy_s(data.szInfoTitle,L"澄控 · Dell G 模式");
+    wcsncpy_s(data.szInfo,text,_TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY,&data);
+}
 int keys(int enable){int missed=0;for(int i=0;i<28;i++){
+    if(i==26)continue;
     UnregisterHotKey(panel,100+i);if(!enable)continue;
-    UINT key=i<20?'0'+i%10:i<24?VK_F9+i-20:i==24?VK_OEM_PLUS:i==25?VK_OEM_MINUS:i==26?VK_F17:VK_F18;
+    UINT key=i<20?'0'+i%10:i<24?VK_F9+i-20:i==24?VK_OEM_PLUS:i==25?VK_OEM_MINUS:VK_F18;
     UINT mod=i>=26?0:MOD_CONTROL|(i>=10&&i<20?MOD_ALT:MOD_SHIFT);
     if(!RegisterHotKey(panel,100+i,mod|MOD_NOREPEAT,key))missed++;
 }return missed;}

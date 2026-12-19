@@ -1,4 +1,4 @@
-# 功能与验证范围 · 0.1.6
+# 功能与验证范围 · 0.1.7
 
 对照 [AlienRGB Control](https://github.com/T-Troll/alien-tools/blob/10.2.1/Doc/alienrgb-gui.md)、[AlienFan GUI](https://github.com/T-Troll/alien-tools/blob/10.2.1/Doc/alienfan-gui.md) 和 [Alien Monitor](https://github.com/T-Troll/alien-tools/blob/10.2.1/Doc/alien-mon.md)。本版未达到原版全部功能等价。
 
@@ -14,3 +14,6 @@
 **设备验证：** G16 7630 在普通权限下，通过发布模式 EXE 读取机型、CPU、内存、显卡与磁盘负载、电池及两个灯光接口，并检测到旧版控制程序。管理员窗口自检读到两只风扇的转速和当前档位。通过同一 Windows 权限模块实测普通 → 管理员 → 普通；界面按钮、取消、切换前保存与控制中阻断由模拟设备测试覆盖。G16 7630（i7-13650HX、RTX 4060）的 AW-ELC 回读平台 0E0B，灯区数为 1。只为该单区组合启用整键控制，独立键盘接口 0D62:3740 不再套用 0D62:CCBC 的逐键映射。逐键型号界面由模拟设备验证。在 G16 7630 上用与客户端相同的调速及恢复模块短测两只风扇，确认增压回读、两只风扇的转速上升和原手动档增压恢复。预设选择与确认流程使用模拟设备测试。未实测 G 模式切换、持续负载表现、Windows 睿频策略写入或其他固件设置写入。模拟硬件截图由 `tests/ui.mjs` 使用模拟设备加载实际界面生成。
 
 **代码边界：** `src/keyboard.rs` 识别键盘能力、转换旧方案并限制写入；`src/model.rs` 计算曲线、灯效和方案优先级；`src/engine.rs` 串行处理指令并管理恢复；`src/board.rs` 封装硬件调用；`native/bridge.cpp` 负责系统集成；`vendor/` 保留 T-Troll 的 C++ SDK，并针对设备长度、空值与资源释放做适配。感谢上游作者，以及 Gurjot95、Kalbert312 等硬件控制开源项目贡献者。图标使用 Phosphor，插画与背景为本项目制作。
+
+
+**0.1.7 验证：** 通过 `--widget-test` 使用模拟数据在 Windows WebView2 中完成真实缩放、还原和 G 键注册检查。检查程序只在自己窗口内模拟两种快捷键消息，验证普通 F9 被忽略且 F17 到达 G 模式入口，无硬件控制线程。使用合成数据验证单区灯光曲线、模式切换、暂停与状态显示。未测试实体 G 键触发、G 模式实际切换、系统通知可见性和真实灯效输出。

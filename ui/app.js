@@ -196,6 +196,8 @@ function defaults() {
     pause_fx_dc: true,
     dim_idle: 0,
     hotkeys: false,
+    mini_widget: true,
+    g_key: !!info.dellG,
     mode_names: {},
     max_boost: [],
     numblink: false,
@@ -309,6 +311,8 @@ function gReason() {
 function initConfig(saved) {
   const fresh = defaults();
   if (!saved) return fresh;
+  saved.g_key ??= !!info.dellG;
+  saved.mini_widget ??= true;
   if (info.dellG && saved.profiles[2]?.name === "游戏") {
     const old = { ...fresh.profiles[2], name: "游戏", power: null };
     // Only migrate the unmodified factory preset in the editor; saving stays explicit.
@@ -333,6 +337,162 @@ function initConfig(saved) {
     if (pristine(candidate, old)) saved.profiles[2] = fresh.profiles[2];
   }
   return saved;
+}
+let keyStatus = { registered: false, enabled: false },
+  lightReport = {},
+  previewEpoch = 0,
+  mini = false,
+  morphing = false,
+  savedScroll = 0;
+function gKeyText() {
+  if (!info.admin) return "管理员模式下可用";
+  if (!info.firmware || !info.gmode) return "固件未提供 G 模式";
+  if (!keyStatus.enabled) return "快捷键未启用";
+  if (!keyStatus.registered) return "快捷键被占用，请退出其他控制程序后重试";
+  return state.gActive
+    ? "再按一次恢复原档位"
+    : live.ac === false
+      ? "请接通电源"
+      : "按一次切换，按法取决于 Fn 锁状态";
+}
+function gKeyRow() {
+  if (!info.dellG) return "";
+  return `<div class="g-key"><kbd>Fn</kbd> + <kbd>F9</kbd><span id="gameHint" class="grow">${gKeyText()}</span>${keyStatus.enabled && !keyStatus.registered ? btn("retryGameKey", "重试", "arrows-clockwise", "mini") : ""}</div>`;
+}
+function lightFeedback() {
+  const el = $("#lightFeedback");
+  if (!el) return;
+  const running = state.runningLight,
+    current = running?.zones?.[0],
+    draft = light()?.zones[0];
+  let label =
+    running && state.light ? `正在发送 · ${fx[current.effect]}` : "只在预览";
+  let text = "选择效果后点“应用灯光”并确认。保存方案不会切换键盘灯效。";
+  const different =
+    running &&
+    light() &&
+    (running.brightness !== light().brightness ||
+      running.gamma !== light().gamma ||
+      JSON.stringify(current) !== JSON.stringify(draft));
+  const dynamic = current && !["off", "static"].includes(current.effect);
+  if (state.light && current) {
+    if (state.off || lightReport.dark || !running.brightness) {
+      label = "背光已关闭";
+      text = "请检查亮度、熄灯快捷键和电池节能设置。";
+    } else if (dynamic && (state.frozen || lightReport.fxPaused)) {
+      label = `动画暂停 · ${fx[current.effect]}`;
+      text = state.frozen
+        ? "请用动画暂停快捷键继续播放。"
+        : "电池供电时已暂停动画，可到偏好设置中调整。";
+    } else {
+      text = dynamic
+        ? `澄控在后台播放，退出会停止动画。${lightReport.frames ? `已处理 ${lightReport.frames} 帧。` : ""}`
+        : "灯光指令已发送。";
+      if (lightReport.dimmed) text += " 当前已调暗。";
+    }
+    if (different) text = `${fx[draft.effect]} 的更改尚未应用。` + text;
+  }
+  if (draft?.effect === "morph" && draft.a === draft.b)
+    text = "起始色和结束色相同，渐变看起来会像常亮。";
+  el.querySelector("strong").textContent = label;
+  el.querySelector("span").textContent = text;
+}
+function widgetMount() {
+  const el = $("#widget");
+  if (el.childElementCount) return;
+  const pin =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3l7 7-3 1-4 5-1 4-9-9 4-1 5-4zM9 15l-6 6"/></svg>';
+  el.innerHTML = `<div class="w-top"><img alt="" draggable="false" src="../assets/mark.png"><strong>澄控</strong><span id="wStatus"></span><button class="plain frame-button" data-act="pinWidget" title="置顶挂件" aria-label="置顶挂件" aria-pressed="false">${pin}</button>${frameButton("hideWidget", "最小化到任务栏", "minus")}${frameButton("expandWidget", "展开澄控", "copy-simple")}</div><div class="w-stats">${["cpu", "gpu", "ram"].map((k, i) => `<div class="w-stat" style="--tone:var(--w${i})"><div>${icon(basic[k][1])}${["CPU", "GPU", "内存"][i]}</div><strong data-w="${k}">—</strong><svg class="trend" viewBox="0 0 90 24" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="grad-${k}" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".32"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path id="fill-${k}" fill="url(#grad-${k})"/><path id="line-${k}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg></div>`).join("")}</div><div class="w-bottom"><span id="wTemp"></span><span id="wFans"></span></div>`;
+}
+function widgetUpdate() {
+  if (!mini || !cfg) return;
+  $("#wStatus").textContent = state.paused
+    ? "已暂停"
+    : state.gActive || live.power === 171
+      ? "G 模式"
+      : "实时";
+  for (const k of ["cpu", "gpu", "ram"]) {
+    const v = pretty(k),
+      el = $(`[data-w="${k}"]`);
+    el.textContent = v === "—" ? v : `${v}%`;
+    const vs = (historyData[k] || []).slice(-30);
+    const line =
+      v === "—"
+        ? ""
+        : vs
+            .map(
+              (n, i) =>
+                `${i ? "L" : "M"}${(1 + (88 * i) / Math.max(1, vs.length - 1)).toFixed(2)} ${(22 - Math.min(100, Math.max(0, n)) * 0.2).toFixed(1)}`,
+            )
+            .join(" ");
+    $("#line-" + k).setAttribute("d", line);
+    $("#fill-" + k).setAttribute("d", line ? line + " L89 24 L1 24Z" : "");
+  }
+  const temps = thermalSensors()
+    .filter((s) => validTemperature(s.id))
+    .slice(0, 2)
+    .map((s) => pretty(s.id) + "°");
+  const rpm = Array.from({ length: Math.min(2, info.fans) }, (_, i) =>
+    pretty(`rpm:${i}`),
+  );
+  $("#wTemp").textContent = temps.length
+    ? `温度 ${temps.join(" / ")}`
+    : `磁盘 ${pretty("disk")}${live.values.disk != null ? "%" : ""}`;
+  $("#wFans").textContent = rpm.length
+    ? `风扇 ${rpm.join(" / ")} RPM`
+    : live.ac === true
+      ? "已接通电源"
+      : live.values.battery != null
+        ? `电池 ${pretty("battery")}%`
+        : "只读监测";
+}
+function widgetState(m) {
+  const el = $("#widget");
+  const root = document.documentElement;
+  if (m.type === "widgetMotion") {
+    clearTimeout(toastId);
+    $("#toast").className = "";
+    if (!mini) savedScroll = $("main").scrollTop;
+    morphing = true;
+    root.classList.add("morphing");
+    root.classList.toggle("shrinking", m.mini);
+    return;
+  }
+  if (m.type === "widgetState") {
+    morphing = false;
+    mini = m.mini;
+    root.classList.remove("morphing", "shrinking");
+    root.classList.toggle("mini-window", mini);
+    el.hidden = !mini;
+    if (mini) {
+      widgetUpdate();
+      $('[data-act="expandWidget"]').focus({ preventScroll: true });
+    } else {
+      root.classList.add("expanding");
+      setTimeout(() => root.classList.remove("expanding"), 320);
+      $("main").scrollTop = savedScroll;
+      positionSelection();
+      update();
+      $('[data-act="minimize"]')?.focus({ preventScroll: true });
+    }
+    if (diagnostic)
+      setTimeout(
+        () =>
+          send("widgetProbe", {
+            mini,
+            width: innerWidth,
+            text: el.innerText,
+            fits:
+              el.scrollWidth <= innerWidth + 1 &&
+              el.scrollHeight <= innerHeight + 1,
+          }),
+        350,
+      );
+  }
+  const pin = $('[data-act="pinWidget"]');
+  pin.setAttribute("aria-pressed", String(!!m.pinned));
+  pin.title = m.pinned ? "取消置顶" : "置顶挂件";
+  pin.setAttribute("aria-label", pin.title);
 }
 function pretty(id) {
   const n = live.values[id];
@@ -663,6 +823,8 @@ function wholePanel() {
       l
         ? `<div class="duo"><div class="card stack">${title("灯光效果")}
     ${field("效果", sel("z.effect", wholeEffects, z.effect))}
+    ${!["static", "off"].includes(z.effect) ? line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc), "关闭后可在电池供电时播放，保存后生效") : ""}
+    <div id="lightFeedback"><strong></strong><span></span></div>
     ${
       activeColor
         ? `<div class="row">${presetColors.map((c) => `<button class="swatch" data-act="color:${c}" title="${c}" style="background:${c}"></button>`).join("")}</div>
@@ -712,6 +874,7 @@ function status() {
 function render() {
   if (!cfg) return;
   applyTheme();
+  widgetMount();
   sidebar();
   $("#top").innerHTML =
     `<h1>${pages[page][0]}</h1><div class="row toolbar"><span class="meta optional">${icon("stack")}编辑方案</span>${sel(
@@ -719,7 +882,7 @@ function render() {
       cfg.profiles.map((p) => p.name),
       cfg.active,
     )}${btn("save", dirty ? "保存更改" : page === 5 ? "保存设置" : "保存方案", "floppy-disk", "save-top")}</div>
-    <div role="group" aria-label="窗口控制" class="frame-controls">${frameButton("minimize", "最小化", "minus")}${frameButton("maximize", "最大化", "square")}${frameButton("close", "关闭窗口", "x")}</div>`;
+    <div role="group" aria-label="窗口控制" class="frame-controls">${frameButton("minimize", cfg.mini_widget ? "收起为性能挂件" : "最小化", "minus")}${frameButton("maximize", "最大化", "square")}${frameButton("close", "关闭窗口", "x")}</div>`;
   syncFrame();
   status();
   $("#page").innerHTML = [
@@ -807,14 +970,40 @@ function paintKeys() {
   const surface = $(".whole-preview");
   if (surface) {
     const z = l?.zones[0];
+    const playing = state.light && state.runningLight;
+    const z0 = playing?.zones?.[0];
+    if (
+      z &&
+      z0 &&
+      lightReport.rgb &&
+      !reducedMotion.matches &&
+      l.brightness === playing.brightness &&
+      l.gamma === playing.gamma &&
+      JSON.stringify(z0) === JSON.stringify(z)
+    ) {
+      surface.style.setProperty(
+        "--backlight",
+        `rgb(${lightReport.rgb.join(",")})`,
+      );
+      surface.style.setProperty(
+        "--level",
+        lightReport.dark || z.effect === "off"
+          ? 0
+          : (lightReport.dimmed
+              ? Math.min(l.dim, l.brightness)
+              : l.brightness) / 100,
+      );
+      return;
+    }
     let color = z?.a || "#8598aa";
     if (z) {
       const t = matchMedia("(prefers-reduced-motion:reduce)").matches
         ? 0
-        : (performance.now() / 1000) * (0.07 + z.speed / 80);
+        : ((performance.now() - previewEpoch) / 1000) * (0.07 + z.speed / 80);
       const phase = 0.5 - 0.5 * Math.cos(t * 2 * Math.PI);
       if (z.effect === "off") color = "#09141c";
-      if (z.effect === "spectrum") color = `hsl(${t * 360 + 180} 90% 63%)`;
+      if (z.effect === "spectrum")
+        color = `rgb(${[0, 1, 2].map((i) => Math.trunc(255 * (0.5 - 0.5 * Math.cos((t - i / 3) * 2 * Math.PI)))).join(",")})`;
       if (
         ["breath", "pulse", "morph", "sensor", "alert", "audio"].includes(
           z.effect,
@@ -822,7 +1011,7 @@ function paintKeys() {
       ) {
         const amount =
           z.effect === "pulse"
-            ? +(t % 1 < 0.5)
+            ? +(t % 1 > 0.5)
             : z.effect === "sensor"
               ? Math.max(
                   0,
@@ -1148,7 +1337,7 @@ function cooling() {
 <div class="split cooling-head"><div class="card stack tight">${title("散热设置")}
 ${field("随方案使用的模式", sel("power", { none: "保持原模式", ...modeOptions() }, p.power ?? "none"))}
 ${p.power > 0 && p.power !== 171 ? field("为这个模式起个名字", input("modeName", cfg.mode_names[p.power] || "", "text", 'maxlength="24" placeholder="例如：均衡"')) : ""}
-<p class="warm" id="gHint" aria-live="polite"></p>
+<p class="warm" id="gHint" aria-live="polite"></p>${gKeyRow()}
 ${has ? `<div class="row fan-presets">${btn("preset:normal", "均衡散热", "fan", selectedPreset("normal"))}${btn("preset:strong", "强劲散热", "gauge", selectedPreset("strong"))}${info.gmode ? btn("preset:g", mode(171), "lightning", "mini" + (p.power === 171 ? " chosen" : "")) : ""}${p.curves.length && Array.from({ length: info.fans }, (_, i) => i).some((i) => !p.curves.some((c) => c.fan === i)) ? btn("preset:fill", "补齐缺少的曲线", "plus", "mini") : ""}</div>` : ""}
 <p>${!info.firmware ? "授权后可选择散热预设并查看实际转速。" : p.power === 0 ? `已设置 ${new Set(p.curves.map((c) => c.fan)).size} / ${info.fans} 只风扇。按温度调整增压，应用后生效。` : p.power === 171 ? "插电时由固件提升散热与性能，拔电时恢复原档位。" : "选择散热预设会生成所有风扇的曲线；选择固件档位由电脑自动调速。"}</p>
 <div class="actions">${btn("restoreFans", "恢复原模式", "arrow-counter-clockwise", "", !state.power || state.calibrating)}${btn("fan", p.power === 171 ? "开启" + mode(171) : "应用散热设置", "check", "primary", !!fanBlock(p))}</div></div>
@@ -1358,7 +1547,7 @@ function profiles() {
   }<div class="actions">${btn("save", "保存方案", "floppy-disk")}${btn("apply", "应用当前方案", "play", "primary")}</div></div></div>${notice("自动切换只在本次运行期间生效。启用后将按应用和电源条件切换已保存的方案，保存更改会暂停自动切换。")}</div>`;
 }
 function settings() {
-  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}<div class="between"><strong>${info.admin ? "管理员权限" : "普通用户权限"}</strong>${permissionButton()}</div>${deviceSummary()}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
+  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("最小化为桌面挂件", sw("mini_widget", cfg.mini_widget), "点窗口右上角的减号收起，双击挂件展开")}${info.dellG ? line("Dell G 键 · Fn + F9", sw("g_key", cfg.g_key), "保存后生效，独立于其他快捷键。") + gKeyRow() : ""}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}<div class="between"><strong>${info.admin ? "管理员权限" : "普通用户权限"}</strong>${permissionButton()}</div>${deviceSummary()}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
 }
 function guide() {
   return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.5</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
@@ -1394,7 +1583,7 @@ function guide() {
     ],
     [
       "快捷键怎么用？",
-      `在偏好设置里启用并保存。Ctrl + Shift + 数字切换方案，0 回到默认；Ctrl + Alt + 数字选择电源模式。Ctrl + Shift + F9 / F10 / F11 / F12 分别控制自动切换、动态效果、调暗和开关灯。Ctrl + Shift + 加减号调亮度。F17 切换由澄控接管的${mode(171)}，F18 循环切换亮度。`,
+      `在偏好设置里启用并保存。Ctrl + Shift + 数字切换方案，0 回到默认；Ctrl + Alt + 数字选择电源模式。Ctrl + Shift + F9 / F10 / F11 / F12 分别控制自动切换、动态效果、调暗和开关灯。Ctrl + Shift + 加减号调亮度。${info.dellG ? "Dell G 键（Fn + F9）单独开关，需管理员权限和外接电源。" : "F17 切换 G 模式。"}F18 循环切换亮度。`,
     ],
   ]
     .map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`)
@@ -1403,7 +1592,10 @@ function guide() {
     )}</div><div class="card">${title("关于澄控")}<p>独立开源项目，核心应用使用 Rust 编写。硬件支持来自 T-Troll（Rik Lain）及 Alien Tools 贡献者，遵循 MIT 许可证。图标来自 Phosphor Icons。</p><div class="row">${btn("project", "项目主页", "arrow-up-right", "text plain")}${btn("upstream", "原始项目", "arrow-up-right", "text plain")}</div></div></div>`;
 }
 function update() {
-  if (!cfg) return;
+  if (!cfg || morphing) return;
+  if (mini) return widgetUpdate();
+  if ($("#gameHint")) $("#gameHint").textContent = gKeyText();
+  lightFeedback();
   $$("[data-read]").forEach((e) => (e.textContent = pretty(e.dataset.read)));
   $$("[data-chart]").forEach((e) =>
     chart(e, historyData[e.dataset.chart], metric(e.dataset.chart)[3]),
@@ -1467,6 +1659,7 @@ function change(el) {
     ["interval", "dim_idle", "l.hardware", "p.shortcut"].includes(k)
   )
     v = Number(v);
+  if (k === "z.effect" || k === "z.speed") previewEpoch = performance.now();
   const p = profile();
   if (k === "mapDevice" || k === "ledId" || k === "ledName") return;
   if (k.startsWith("map.")) {
@@ -1531,6 +1724,7 @@ function change(el) {
   else if (k.startsWith("p.")) p[k.slice(2)] = v;
   else if (Object.hasOwn(cfg, k)) cfg[k] = v;
   changed();
+  lightFeedback();
   if (el.type === "range") {
     const out = el.closest(".row")?.querySelector("output");
     if (out) out.textContent = v + (el.max === "100" ? "%" : "");
@@ -1547,6 +1741,7 @@ function change(el) {
     return;
   }
   if (k === "theme" || k === "solid") applyTheme();
+  if (k === "mini_widget" || k === "g_key") return render();
   if (el.type !== "checkbox" || k === "useCurve") render();
 }
 function save(next) {
@@ -1594,7 +1789,22 @@ function action(key) {
         dirty ? "保存并切换" : "重新打开",
       );
     }
-    case "minimize":
+    case "retryGameKey":
+      return send("retryGameKey");
+    case "pinWidget":
+      return send("window", { action: "pin" });
+    case "hideWidget":
+      return send("window", { action: "minimize" });
+    case "expandWidget":
+    case "minimize": {
+      if (morphing) return;
+      if (act === "minimize" && !cfg.mini_widget)
+        return send("window", { action: "minimize" });
+      return send("window", {
+        action: act === "minimize" ? "widget" : "expand",
+        animate: !reducedMotion.matches,
+      });
+    }
     case "maximize":
       return send("window", { action: act });
     case "close":
@@ -1847,6 +2057,11 @@ function action(key) {
           ? `灯光：${fx[l.zones[0].effect]}，亮度 ${l.brightness}%。停止后可能保留最后的颜色。`
           : "",
         needsLight && whole() ? "整块键盘将同步变色。" : "",
+        needsLight && whole() && !["static", "off"].includes(l.zones[0].effect)
+          ? live.ac === false && cfg.pause_fx_dc
+            ? "电池供电，动画会暂停。"
+            : "动态灯效需要澄控保持运行，可缩小为挂件。"
+          : "",
         needsFan ? "散热：" + mode(p.power) + "。退出时尝试恢复原模式。" : "",
         needsFan && p.power === 0
           ? `将接管 ${info.fans} 只风扇，按温度变化调速。`
@@ -1943,6 +2158,33 @@ function action(key) {
 }
 window.receive = (m) => {
   switch (m.type) {
+    case "widgetState":
+    case "widgetMotion":
+    case "widgetPin":
+      return widgetState(m);
+    case "lightFrame":
+      lightReport = {
+        ...lightReport,
+        frames: m.frame,
+        rgb: m.rgb,
+        dark: m.dark,
+        dimmed: m.dimmed,
+      };
+      if (!mini && page <= 1 && !document.hidden) paintKeys();
+      break;
+    case "gameNotice":
+      toast(m.text, !!m.failed);
+      break;
+    case "gameKeyStatus":
+      keyStatus = m;
+      render();
+      toast(
+        m.registered
+          ? "G 键已就绪"
+          : "未能注册 G 键，请检查权限和其他控制程序。",
+        !m.registered,
+      );
+      break;
     case "material":
       document.documentElement.dataset.material = m.kind;
       if (cfg) updateGlass();
@@ -1957,6 +2199,7 @@ window.receive = (m) => {
       else send("quit");
       break;
     case "init":
+      keyStatus = { enabled: m.gKeyEnabled, registered: m.gKeyRegistered };
       diagnostic = m.diagnostic === true;
       info = m.info;
       if (info.keyboard) {
@@ -1976,6 +2219,7 @@ window.receive = (m) => {
       break;
     case "sample":
       if (!m.data?.values) return;
+      lightReport = { ...m, rgb: lightReport.rgb };
       live = m.data;
       range = m.range || {};
       for (const [id, v] of Object.entries(live.values)) {
@@ -1988,6 +2232,8 @@ window.receive = (m) => {
         if (diagnostic)
           requestAnimationFrame(() =>
             send("smoke", {
+              width: innerWidth,
+              customSelect: CSS.supports("appearance: base-select"),
               admin: info.admin,
               firmware: info.firmware,
               fans: info.fans,
@@ -2043,8 +2289,10 @@ window.receive = (m) => {
       toast("配置已导入编辑区，快捷键默认关闭");
       break;
     case "saved":
+      if (m.gKeyEnabled !== undefined)
+        keyStatus = { enabled: m.gKeyEnabled, registered: m.gKeyRegistered };
       if (m.recover) {
-        cfg = m.config;
+        cfg = initConfig(m.config);
         zone = 0;
       }
       dirty = false;
@@ -2054,7 +2302,9 @@ window.receive = (m) => {
           ? "已恢复上次备份"
           : page === 2 && !afterSave
             ? "已保存。点击应用散热设置后生效。"
-            : "已保存到本机",
+            : page === 1 && !afterSave
+              ? "已保存，点击应用灯光后切换。"
+              : "已保存到本机",
       );
       {
         let f = afterSave;
@@ -2065,6 +2315,18 @@ window.receive = (m) => {
     case "state": {
       const before = state;
       state = m;
+      if (m.light && (m.frames === 1 || !before.light)) {
+        previewEpoch = performance.now();
+        lightReport = {
+          rgb: lightReport.rgb,
+          dimmed: lightReport.dimmed,
+          dark: lightReport.dark,
+          frames: m.frames,
+          fxPaused: live.ac === false && cfg.pause_fx_dc,
+        };
+      }
+      lightFeedback();
+      widgetUpdate();
       live.targets = m.targets || [];
       status();
       if (cfg && [0, 2].includes(page)) update();
@@ -2136,6 +2398,8 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 setInterval(() => {
   if (
     cfg &&
+    !mini &&
+    !morphing &&
     page <= 1 &&
     light() &&
     !document.hidden &&
@@ -2186,7 +2450,7 @@ $("#edges").innerHTML = ["n", "ne", "e", "se", "s", "sw", "w", "nw"]
   .map((edge) => `<i data-edge="${edge}" style="cursor:${edge}-resize"></i>`)
   .join("");
 const canDrag = (target) =>
-  target.closest("#top, .brand") &&
+  target.closest("#top, .brand, #widget") &&
   !target.closest("button,select,input,label,a,.toolbar,.frame-controls");
 let windowDrag;
 document.addEventListener("pointerdown", (e) => {
@@ -2216,6 +2480,6 @@ for (const event of ["pointerup", "pointercancel", "blur"])
   });
 document.addEventListener("dblclick", (e) => {
   if (e.button === 0 && canDrag(e.target))
-    send("window", { action: "maximize" });
+    mini ? action("expandWidget") : send("window", { action: "maximize" });
 });
 send("ready");

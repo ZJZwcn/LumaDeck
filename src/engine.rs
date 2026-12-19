@@ -95,6 +95,7 @@ struct Session {
     off: bool,
     frozen: bool,
     last_frame: Option<(bool, bool)>,
+    light_frames: u64,
     last_guard: Instant,
     data: Value,
     range: std::collections::BTreeMap<String, [f64; 2]>,
@@ -110,10 +111,55 @@ impl Session {
         self.send(json!({"type":"error","text":s}))
     }
     fn state(&self) {
-        self.send(json!({"type":"state","auto":self.auto,"calibrating":self.calibration.is_some(),"applied":self.applied,"light":self.light.is_some(),"manual":!self.curves.is_empty(),"gActive":self.board.g_active,"power":self.board.original.is_some(),"requested":self.board.requested,"baseline":self.board.starting_rpm,"targets":self.board.last,"paused":self.paused,"off":self.off,"dim":self.dim,"frozen":self.frozen}))
+        self.send(json!({"type":"state","auto":self.auto,"calibrating":self.calibration.is_some(),"applied":self.applied,"light":self.light.is_some(),"runningLight":self.light,"frames":self.light_frames,"manual":!self.curves.is_empty(),"gActive":self.board.g_active,"power":self.board.original.is_some(),"requested":self.board.requested,"baseline":self.board.starting_rpm,"targets":self.board.last,"paused":self.paused,"off":self.off,"dim":self.dim,"frozen":self.frozen}))
+    }
+    fn game_notice(&self, text: &str, failed: bool) {
+        self.send(json!({"type":"gameNotice","text":text,"failed":failed}));
+    }
+    fn restore_cooling(&mut self) -> Res<()> {
+        self.auto = false;
+        self.applied = None;
+        self.curves.clear();
+        self.poll = Instant::now();
+        let result = self.board.restore();
+        self.state();
+        result
+    }
+    fn game_key(&mut self) -> Res<()> {
+        if self.calibration.is_some() {
+            return Err("正在校准，请稍后再试。".into());
+        }
+        if !self.config.game_key_enabled(&self.board.info) {
+            return Err("请启用 G 键并以管理员身份运行。".into());
+        }
+        guard(true)?;
+        if self.board.g_active {
+            return self.restore_cooling();
+        }
+        // A rejected precondition must not end a running fan curve.
+        self.board.sample();
+        if self.board.ac != Some(true) {
+            return Err("请接通电源后再开启 G 模式。".into());
+        }
+        if self.board.original.is_none() && read(7, 0) == G_MODE {
+            return Err("G 模式已由其他程序开启，请用原方式退出。".into());
+        }
+        if let Err(message) = self.fan(G_MODE as u8, &[]) {
+            // A failed write may already have changed the firmware. Keep the light renderer alive.
+            if self.board.original.is_some()
+                && let Err(e) = self.restore_cooling()
+            {
+                return Err(format!("{message}。恢复失败：{e}"));
+            }
+            return Err(message);
+        }
+        self.applied = None;
+        self.auto = false;
+        self.state();
+        Ok(())
     }
     fn status(&self) {
-        self.send(json!({"type":"sample","data":self.data,"range":self.range}))
+        self.send(json!({"type":"sample","data":self.data,"range":self.range,"frames":self.light_frames,"dimmed":self.last_frame.map(|s|s.0),"dark":self.last_frame.map(|s|s.1),"fxPaused":self.frozen || self.board.ac==Some(false) && self.config.pause_fx_dc}))
     }
     fn stop(&mut self) -> Res<()> {
         self.calibration = None;
@@ -132,6 +178,16 @@ impl Session {
             Err(e) => format!("。恢复失败：{e}，请检查系统模式"),
         };
         self.error(&(msg + &extra))
+    }
+    fn light_error(&mut self, msg: String) {
+        self.light = None;
+        self.board.last_light = None;
+        self.board.whole_rgb = None;
+        self.last_frame = None;
+        self.auto = false;
+        self.applied = None;
+        self.state();
+        self.error(&format!("灯效已停止：{msg}"));
     }
     fn fan(&mut self, power: u8, curves: &[Curve]) -> Res<()> {
         guard(true)?;
@@ -156,7 +212,11 @@ impl Session {
         guard(false)?;
         l.check()?;
         self.board.last_light = None;
+        self.board.whole_rgb = None;
         self.last_frame = None;
+        self.start = Instant::now();
+        self.fx = self.start + Duration::from_millis(100);
+        self.light_frames = 0;
         self.light = Some(l);
         self.off = false;
         self.dim = false;
@@ -186,6 +246,11 @@ impl Session {
         }
         self.board
             .frame(l, self.start.elapsed().as_secs_f32(), dim, off)?;
+        self.light_frames += 1;
+        // Show the color accepted by the single-zone transport, including signal-driven effects.
+        if let Some(rgb) = self.board.whole_rgb {
+            self.send(json!({"type":"lightFrame","rgb":rgb,"frame":self.light_frames,"dimmed":dim,"dark":off}));
+        }
         self.last_frame = Some((dim, off));
         Ok(())
     }
@@ -282,7 +347,7 @@ impl Session {
             if self.board.original.is_some() {
                 guard(true)?;
                 if self.board.g_active && self.board.ac != Some(true) {
-                    self.stop()?;
+                    self.restore_cooling()?;
                     self.note("未检测到外接电源，已退出 G 模式并恢复原档位");
                 } else if self.board.g_active && self.data["power"] != G_MODE {
                     return Err("G 模式状态已变化，正在交还控制".into());
@@ -313,7 +378,9 @@ impl Session {
         }
         if now >= self.fx {
             self.fx = now + Duration::from_millis(100);
-            self.draw(false)?
+            if let Err(e) = self.draw(false) {
+                self.light_error(e)
+            }
         }
         Ok(())
     }
@@ -335,17 +402,8 @@ impl Session {
                 self.auto = false;
                 self.activate(i)?
             }
-            10..=19 | 26 => {
-                let n = if k == 26 {
-                    if self.board.g_active {
-                        self.stop()?;
-                        self.note("已退出 G 模式并恢复原档位");
-                        return Ok(());
-                    }
-                    G_MODE
-                } else {
-                    *self.board.modes.get(k - 10).ok_or("没有对应的电源档位")?
-                };
+            10..=19 => {
+                let n = *self.board.modes.get(k - 10).ok_or("没有对应的电源档位")?;
                 let p = self
                     .config
                     .profiles
@@ -412,6 +470,7 @@ impl Session {
                 self.board.keyboard.migrate(&mut config);
                 config.check()?;
                 config.hotkeys = false;
+                config.g_key = Some(false);
                 config.start_hidden = false;
                 self.send(json!({"type":"validated","config":config}));
             }
@@ -505,7 +564,20 @@ impl Session {
                 }
                 if op == "lights" {
                     self.lights(p.light.ok_or("请选择匹配的设备和布局")?)?;
-                    self.note("灯光指令已发送，请观察键盘效果")
+                    self.note(
+                        if self.board.ac == Some(false)
+                            && self.config.pause_fx_dc
+                            && self.light.as_ref().is_some_and(|l| {
+                                l.zones
+                                    .iter()
+                                    .any(|z| !matches!(z.effect.as_str(), "static" | "off"))
+                            })
+                        {
+                            "电池供电，动画已暂停。可在偏好设置中关闭暂停动画。"
+                        } else {
+                            "灯光指令已发送，请观察键盘效果"
+                        },
+                    )
                 }
                 if op == "fan" {
                     self.fan(p.power.ok_or("请选择电源模式")?, &p.curves)?;
@@ -522,14 +594,7 @@ impl Session {
                 self.poll = Instant::now()
             }
             "restoreFans" => {
-                self.auto = false;
-                self.applied = None;
-                self.calibration = None;
-                self.curves.clear();
-                let result = self.board.restore();
-                self.poll = Instant::now();
-                self.state();
-                result?;
+                self.restore_cooling()?;
                 self.note("已恢复接管前的散热设置")
             }
             "stop" => {
@@ -628,6 +693,7 @@ pub fn worker(rx: Receiver<Value>, proxy: EventLoopProxy<Value>) {
         off: false,
         frozen: false,
         last_frame: None,
+        light_frames: 0,
         last_guard: now,
         data: Value::Null,
         range: Default::default(),
@@ -649,6 +715,16 @@ pub fn worker(rx: Receiver<Value>, proxy: EventLoopProxy<Value>) {
                 }
                 Err(e) => s.error(&format!("无法恢复风扇模式：{e}。请检查后重试退出")),
             },
+            Ok(m) if m["op"] == "lights" && s.calibration.is_none() => {
+                if let Err(e) = s.input(m) {
+                    s.light_error(e)
+                }
+            }
+            Ok(m) if m["op"] == "gameKey" => {
+                if let Err(e) = s.game_key() {
+                    s.game_notice(&e, true);
+                }
+            }
             Ok(m) => {
                 let write = matches!(
                     m["op"].as_str(),

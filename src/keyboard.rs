@@ -177,3 +177,44 @@ mod tests {
         assert!(kb.check(&lamp).is_err());
     }
 }
+
+#[test]
+fn single_effects_have_distinct_frames_and_restart_at_the_first_color() {
+    use crate::model::Inputs;
+    let mut lamp:Light=serde_json::from_value(json!({"device":ELC,"layout":9999,"custom":whole_layout(),"zones":[{"ids":[],"effect":"static","a":"#62b6ff","b":"#ff5522","speed":37,"sensor":"cpu","low":15,"high":85}],"brightness":75,"dim":18,"gamma":false,"indicators":false,"hardware":-1,"white":[255,255,255]})).unwrap();
+    let duration = 1. / (0.07 + 37. / 80.);
+    for effect in ["breath", "pulse", "morph", "spectrum", "off", "static"] {
+        lamp.zones[0].effect = effect.into();
+        Keyboard::Single.check(&lamp).unwrap();
+        let at = |phase: f32| {
+            lamp.render(
+                lamp.resolve(&[]).unwrap(),
+                &Inputs {
+                    t: phase * duration,
+                    ..Default::default()
+                },
+            )
+            .unwrap()[0]
+        };
+        let a = [0, 98, 182, 255];
+        let dark = [0; 4];
+        match effect {
+            "breath" => {
+                assert_eq!(at(0.), a);
+                assert_eq!(at(0.5), dark);
+                assert!((120..=135).contains(&at(0.25)[3]));
+            }
+            "pulse" => {
+                assert_eq!(at(0.2), a);
+                assert_eq!(at(0.8), dark);
+            }
+            "morph" => {
+                assert_eq!(at(0.), a);
+                assert_eq!(at(0.5), [0, 255, 85, 34]);
+            }
+            "spectrum" => assert_ne!(at(0.), at(0.6)),
+            "off" => assert_eq!(at(0.7), dark),
+            _ => assert_eq!([at(0.), at(0.8)], [a, a]),
+        }
+    }
+}

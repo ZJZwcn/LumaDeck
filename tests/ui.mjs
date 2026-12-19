@@ -466,7 +466,68 @@ try {
     window.receive({ type: "windowState", maximized: false }),
   );
   await click("minimize");
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).action), "widget");
+  const remembered = await p.evaluate(() => ({
+    page,
+    dirty,
+    active: cfg.active,
+  }));
+  await p.evaluate(() => {
+    receive({ type: "widgetMotion", mini: true });
+    receive({ type: "widgetState", mini: true, pinned: false });
+  });
+  await p.setViewportSize({ width: 338, height: 178 });
+  await p.evaluate(() =>
+    receive({
+      type: "sample",
+      data: {
+        ...live,
+        values: {
+          ...live.values,
+          cpu: 78,
+          gpu: 100,
+          ram: 67,
+          "rpm:0": 3680,
+          "rpm:1": 4090,
+        },
+      },
+    }),
+  );
+  assert.match(await p.locator("#widget").innerText(), /78%/);
+  assert.match(await p.locator("#wFans").innerText(), /3680.*4090/);
+  assert.ok(
+    await p
+      .locator("#widget")
+      .evaluate((el) => el.scrollWidth <= 339 && el.scrollHeight <= 179),
+  );
+  await p.waitForFunction(
+    () => !document.querySelector("#toast").classList.contains("on"),
+  );
+  await p.screenshot({ path: path.join(root, "widget-dark.png") });
+  await p.evaluate(() => (document.documentElement.dataset.theme = "light"));
+  await p.screenshot({ path: path.join(root, "widget-light.png") });
+  await click("pinWidget");
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).action), "pin");
+  await p.evaluate(() => receive({ type: "widgetPin", pinned: true }));
+  await p.locator(".w-stats").dblclick();
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).action), "expand");
+  await p.setViewportSize({ width: 1190, height: 790 });
+  await p.evaluate(() => {
+    receive({ type: "widgetMotion", mini: false });
+    receive({ type: "widgetState", mini: false });
+    applyTheme();
+  });
+  assert.deepEqual(
+    await p.evaluate(() => ({ page, dirty, active: cfg.active })),
+    remembered,
+  );
+  await p.evaluate(() => (cfg.mini_widget = false));
+  await click("minimize");
   assert.equal(await p.evaluate(() => window.cmds.at(-1).action), "minimize");
+  await p.evaluate(() => (cfg.mini_widget = true));
+  console.log(
+    "PASS: compact window, metrics, pin, expand, standard minimize and editor preservation",
+  );
   await click("close");
   assert.equal(await p.evaluate(() => window.cmds.at(-1).op), "close");
   await p.evaluate(() => window.receive({ type: "closeRequested" }));
@@ -660,9 +721,71 @@ try {
   assert.match(await p.locator("main").innerText(), /单区 RGB/);
   assert.equal(await p.locator("[data-act=lights]").count(), 0);
   await p.locator("[data-val=wholeEnabled]").click();
+  await p.locator("[data-val='z.effect']").first().click();
+  assert.ok(
+    await p.evaluate(
+      () =>
+        CSS.supports("appearance: base-select") &&
+        !!document.querySelector("select:open"),
+    ),
+  );
+  await p.screenshot({ path: path.join(root, "picker.png") });
+  await p.keyboard.press("Escape");
   await select("z.effect", "breath");
   await click("color:#62b6ff");
   const g16 = await p.evaluate(() => structuredClone(light()));
+  await p.evaluate(() => {
+    receive({
+      type: "state",
+      light: true,
+      runningLight: structuredClone(light()),
+      frames: 1,
+    });
+    receive({
+      type: "sample",
+      data: { ...live, ac: false },
+      frames: 11,
+      fxPaused: true,
+    });
+  });
+  assert.match(await p.locator("#lightFeedback").innerText(), /动画暂停.*呼吸/);
+  await select("z.effect", "pulse");
+  assert.match(await p.locator("#lightFeedback").innerText(), /脉冲.*尚未应用/);
+  await p.evaluate(() => {
+    receive({
+      type: "state",
+      light: true,
+      runningLight: structuredClone(light()),
+      frames: 1,
+    });
+    receive({
+      type: "sample",
+      data: { ...live, ac: true },
+      frames: 20,
+      fxPaused: false,
+    });
+  });
+  assert.match(await p.locator("#lightFeedback").innerText(), /正在发送.*脉冲/);
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  await p.evaluate(() =>
+    receive({ type: "lightFrame", rgb: [12, 155, 218], frame: 21 }),
+  );
+  assert.equal(
+    await p
+      .locator(".whole-preview")
+      .evaluate((el) => el.style.getPropertyValue("--backlight")),
+    "rgb(12,155,218)",
+  );
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.evaluate(() => {
+    receive({ type: "gameNotice", text: "G 模式已开启", failed: false });
+    receive({ type: "state", light: false, paused: false });
+  });
+  assert.match(await p.locator("#toast").innerText(), /G 模式已开启/);
+  await select("z.effect", "breath");
+  console.log(
+    "PASS: preview versus playback, power pause, lighting mode change and notification",
+  );
   assert.equal(g16.device, 0x187c0551);
   assert.equal(g16.custom.keys.length, 1);
   assert.deepEqual(g16.zones[0].ids, []);

@@ -1756,3 +1756,388 @@ aside {
     flex-basis: 40%;
   }
 }
+
+/* The button and the top-layer picker share the window's material. Native select
+   retains keyboard navigation, type-ahead, focus and accessibility semantics. */
+select[data-val] {
+  font-weight: 500;
+  line-height: 1.45;
+  min-width: 0;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 8px 12px;
+  background-color: var(--control);
+  box-shadow: inset 0 1px #ffffff22;
+  transition:
+    background-color 0.16s,
+    border-color 0.16s,
+    box-shadow 0.2s;
+}
+select[data-val]:hover:not(:disabled) {
+  background-color: var(--hover);
+  border-color: var(--outline);
+}
+select[data-val]:focus-visible,
+select[data-val]:open {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 17%, transparent);
+}
+@supports (appearance: base-select) {
+  select[data-val],
+  select[data-val]::picker(select) {
+    appearance: base-select;
+  }
+  select[data-val] {
+    align-items: center;
+    gap: 10px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  select[data-val]::picker-icon {
+    content: "";
+    flex: 0 0 6px;
+    height: 6px;
+    border-right: 1.7px solid;
+    border-bottom: 1.7px solid;
+    transform: translateY(-2px) rotate(45deg);
+    color: var(--muted);
+    transition: transform 0.24s cubic-bezier(0.2, 0.85, 0.26, 1.4);
+  }
+  select[data-val]:open::picker-icon {
+    transform: translateY(2px) rotate(225deg);
+    color: var(--accent);
+  }
+  select[data-val]::picker(select) {
+    box-sizing: border-box;
+    min-width: anchor-size(width);
+    width: max-content;
+    max-width: min(92vw, 440px);
+    max-height: min(46vh, 360px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--outline) transparent;
+    padding: 5px;
+    margin-block: 5px;
+    color: var(--ink);
+    font: inherit;
+    background:
+      linear-gradient(130deg, #ffffff0d, transparent),
+      color-mix(in srgb, var(--solid) 88%, transparent);
+    backdrop-filter: blur(var(--frost)) saturate(145%);
+    border: 1px solid var(--edge);
+    border-radius: 16px;
+    box-shadow:
+      inset 0 1px #ffffff55,
+      0 14px 40px #06162e40,
+      0 3px 10px #06162e18;
+    opacity: 0;
+    transform: scale(0.975) translateY(-4px);
+    transform-origin: top center;
+    transition:
+      opacity 0.15s,
+      transform 0.2s cubic-bezier(0.2, 0.88, 0.37, 1.32),
+      display 0.2s allow-discrete,
+      overlay 0.2s allow-discrete;
+  }
+  .solid select[data-val]::picker(select) {
+    background: var(--solid);
+    backdrop-filter: none;
+  }
+  select[data-val]:open::picker(select) {
+    opacity: 1;
+    transform: none;
+  }
+  @starting-style {
+    select[data-val]:open::picker(select) {
+      opacity: 0;
+      transform: scale(0.975) translateY(-4px);
+    }
+  }
+  select[data-val] option {
+    color: var(--ink);
+    font: inherit;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    border-radius: 10px;
+    min-height: 34px;
+    padding: 7px 11px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    cursor: pointer;
+    background: transparent;
+    transition: background 0.12s;
+  }
+  select[data-val] option:checked {
+    color: var(--accent);
+    font-weight: 600;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  select[data-val] option:is(:hover, :focus-visible) {
+    outline: none;
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  select[data-val] option::checkmark {
+    content: "✓";
+    order: 1;
+    color: var(--accent);
+    margin-left: auto;
+    padding-left: 10px;
+    font-weight: 700;
+  }
+  select[data-val] option:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+.g-key {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  flex-wrap: wrap;
+}
+.g-key span {
+  margin-left: 4px;
+  min-width: 115px;
+}
+kbd {
+  font:
+    600 12px "Segoe UI",
+    sans-serif;
+  color: var(--ink);
+  padding: 2px 7px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--control);
+  box-shadow: 0 1px var(--edge);
+}
+#lightFeedback {
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  border-left: 2px solid var(--accent);
+  padding: 1px 10px;
+}
+#lightFeedback strong {
+  font-size: 13px;
+  color: var(--accent);
+}
+/* Compact window shares the live Glisse surface and system backdrop. */
+:root.mini-window body {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.mini-window :is(#sidebar, #top, main, #edges),
+#widget[hidden] {
+  display: none !important;
+}
+#widget {
+  --w0: #69e8db;
+  --w1: #81c0ff;
+  --w2: #c9adff;
+  display: grid;
+  position: relative;
+  isolation: isolate;
+  grid-template-rows: 30px 1fr 25px;
+  gap: 5px;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  border-radius: 9px;
+  padding: 9px 14px 8px;
+  cursor: grab;
+  touch-action: none;
+  background:
+    linear-gradient(128deg, #53ccdc15, transparent 66%, #8691ff15), var(--glass);
+  font-variant-numeric: tabular-nums;
+}
+[data-theme="light"] #widget {
+  --w0: #00796f;
+  --w1: #1466ad;
+  --w2: #7046ac;
+}
+#widget .glass-layer {
+  opacity: 0.65;
+  z-index: -1;
+}
+#widget:active {
+  cursor: grabbing;
+}
+.w-top,
+.w-bottom,
+.w-stat > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.w-top img {
+  width: 23px;
+  height: 23px;
+  border-radius: 7px;
+}
+.w-top strong {
+  font-size: 14px;
+  letter-spacing: 0.5px;
+}
+#wStatus {
+  font-size: 11px;
+  color: var(--accent);
+  margin-right: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 5px;
+}
+#wStatus:before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 7px currentColor;
+}
+#widget .frame-button {
+  width: 26px;
+  height: 26px;
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  padding: 4px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+#widget .frame-button svg {
+  width: 16px;
+  height: 16px;
+}
+#widget .frame-button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--slot);
+}
+#widget .frame-button:focus:not(:focus-visible) {
+  outline: none;
+}
+.w-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 13px;
+  padding-top: 4px;
+}
+.w-stat {
+  display: grid;
+  grid-template-rows: 16px 35px 24px;
+  gap: 2px;
+  align-content: center;
+  min-width: 0;
+}
+.w-stat > div {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1;
+}
+.w-stat > div svg {
+  width: 15px;
+  height: 15px;
+  color: var(--tone);
+}
+.w-stat strong {
+  font:
+    600 26px/1.3 "Segoe UI Variable Display",
+    "Segoe UI",
+    sans-serif;
+  letter-spacing: -0.8px;
+}
+.w-stat .trend {
+  width: 100%;
+  height: 24px;
+  color: var(--tone);
+  overflow: visible;
+}
+.w-bottom {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+.mini-window #toast {
+  font-size: 12px;
+  bottom: 9px;
+  width: max-content;
+  max-width: 94%;
+  padding: 8px 12px;
+  border-radius: 12px;
+}
+.morphing body {
+  pointer-events: none;
+}
+.morphing :is(main, #top, #sidebar, #widget) {
+  visibility: hidden;
+}
+.morphing body:before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background:
+    radial-gradient(
+      ellipse at 35% 20%,
+      color-mix(in srgb, var(--accent) 16%, transparent),
+      transparent 60%
+    ),
+    var(--glass);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mini-window #widget:not([hidden]) > :not(.glass-layer) {
+    animation: arrive 0.32s cubic-bezier(0.18, 0.86, 0.36, 1.15) both;
+  }
+  .mini-window #widget .w-stats {
+    animation-delay: 0.035s;
+  }
+  .mini-window #widget .w-bottom {
+    animation-delay: 0.065s;
+  }
+  .morphing :is(main, #top, #sidebar, #widget) {
+    animation: depart 0.16s cubic-bezier(0.3, 0, 0.6, 1) both;
+  }
+  .expanding :is(main, #top, #sidebar) {
+    animation: arrive 0.28s cubic-bezier(0.25, 0.9, 0.33, 1) both;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes depart {
+  from {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    visibility: hidden;
+    opacity: 0;
+    transform: scale(0.91);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  select[data-val]::picker(select),
+  select[data-val]::picker-icon {
+    transition: none;
+  }
+}

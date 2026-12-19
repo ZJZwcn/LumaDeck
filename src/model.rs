@@ -194,6 +194,8 @@ pub struct Config {
     pub pause_fx_dc: bool,
     pub dim_idle: u32,
     pub hotkeys: bool,
+    pub g_key: Option<bool>,
+    pub mini_widget: Option<bool>,
     pub mode_names: BTreeMap<String, String>,
     pub max_boost: Vec<u8>,
     pub numblink: bool,
@@ -203,6 +205,16 @@ fn default_blur() -> u8 {
     40
 }
 impl Config {
+    pub fn game_key_enabled(&self, info: &serde_json::Value) -> bool {
+        info["admin"] == true
+            && info["firmware"] == true
+            && info["gmode"] == true
+            && (if info["dellG"] == true {
+                self.g_key.unwrap_or(true)
+            } else {
+                self.hotkeys
+            })
+    }
     pub fn check(&self) -> Result<(), String> {
         if self.glass_blur > 100 {
             return Err("背景模糊程度应在 0 到 100 之间".into());
@@ -599,4 +611,23 @@ mod regression {
         assert_eq!(cfg.choose(Some(false), &apps, ""), 2);
         assert_eq!(cfg.choose(None, &[], ""), 0);
     }
+}
+
+#[test]
+fn dell_g_key_is_independent_and_requires_firmware() {
+    let mut cfg = Config::default();
+    let mut machine = serde_json::json!({"dellG":true,"admin":true,"firmware":true,"gmode":true});
+    assert!(cfg.game_key_enabled(&machine));
+    cfg.g_key = Some(false);
+    cfg.hotkeys = true;
+    assert!(!cfg.game_key_enabled(&machine));
+    cfg.g_key = Some(true);
+    for key in ["admin", "firmware", "gmode"] {
+        machine[key] = false.into();
+        assert!(!cfg.game_key_enabled(&machine));
+        machine[key] = true.into();
+    }
+    machine["dellG"] = false.into();
+    cfg.hotkeys = false;
+    assert!(!cfg.game_key_enabled(&machine));
 }

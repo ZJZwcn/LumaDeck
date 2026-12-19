@@ -71,7 +71,7 @@ function mount({ change, level, disabled, setLevel }) {
   onLevel = setLevel;
   const panes = [
     ...document.querySelectorAll(
-      "#selection, #top .toolbar, #top .frame-controls, #page :is(.card:not(details),.hero,.profile)",
+      "#widget, #selection, #top .toolbar, #top .frame-controls, #page :is(.card:not(details),.hero,.profile)",
     ),
   ];
   pageParts = panes.map(surface);

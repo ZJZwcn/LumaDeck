@@ -3,6 +3,7 @@ mod board;
 mod engine;
 mod keyboard;
 mod model;
+mod widget;
 mod window;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use board::{Board, wide};
@@ -30,6 +31,9 @@ unsafe extern "C" {
     fn tray_next() -> i32;
     fn tray_icon(id: i32, value: i32, color: i32, invert: i32, tip: *const u16);
     fn keys(on: i32) -> i32;
+    fn game_key(on: i32) -> i32;
+    fn game_route_test() -> i32;
+    fn game_notice(text: *const u16, failed: i32);
     fn switch_user_mode(hwnd: *mut std::ffi::c_void, admin: i32) -> u32;
     fn elevated() -> i32;
 }
@@ -103,7 +107,8 @@ fn main() {
     }
     let startup = arg("--startup");
     let visual = arg("--visual-test");
-    let check = arg("--smoke-test") || visual;
+    let widget_test = arg("--widget-test");
+    let check = arg("--smoke-test") || visual || widget_test;
     let switching = arg("--switch-admin") || arg("--switch-normal");
     if switching && (check || startup || arg("--switch-admin") != (unsafe { elevated() } != 0)) {
         return;
@@ -157,6 +162,9 @@ fn main() {
         .unwrap();
     let mut glass = Some(window::Material::new(&win));
     let mut maximized = false;
+    let mut compact = widget::Widget::default();
+    let mut entering = false;
+    let mut widget_probe = Vec::<Value>::new();
     let mut ctx = WebContext::new(Some(engine::folder().join(if check {
         "Smoke"
     } else if unsafe { elevated() } != 0 {
@@ -180,15 +188,42 @@ fn main() {
         .build(&win)
         .expect("需要 Microsoft Edge WebView2 运行时");
     let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || engine::worker(rx, proxy));
+    let worker = std::thread::spawn(move || {
+        if !widget_test {
+            return engine::worker(rx, proxy);
+        }
+        // No board is opened in this UI / hotkey registration diagnostic.
+        while let Ok(m) = rx.recv() {
+            if m["op"] == "ready" {
+                let _=proxy.send_event(json!({"type":"init","info":{"model":"Dell G16 7630","cpu":"CPU","dellG":true,"sensors":[],"devices":[],"modes":[],"fans":0},"layouts":model::layouts(),"config":null}));
+                let _=proxy.send_event(json!({"type":"sample","data":{"values":{"cpu":15,"gpu":32,"ram":60,"disk":8},"power":-1},"range":{}}));
+            } else if m["op"] == "quit" {
+                let _ = proxy.send_event(json!({"type":"exit"}));
+                break;
+            }
+        }
+    });
     let mut worker = Some(worker);
     let mut cfg = Config::default();
+    let mut machine = Value::Null;
+    let mut registered = false;
+    let mut game_running = false;
+    let mut last_game: Option<Instant> = None;
     let mut tray = Vec::<String>::new();
     let mut initialized = false;
     let mut last = Instant::now();
     let started = last;
     let mut restart = false;
     let mut switching_now = false;
+    if widget_test {
+        unsafe {
+            tray_start(win.hwnd() as _);
+            let registered = game_key(1) != 0;
+            game_key(0);
+            widget_probe.push(json!({"registered":registered,"route":game_route_test()==1}));
+            tray_finish();
+        }
+    }
     if !check {
         unsafe {
             tray_start(win.hwnd() as _);
@@ -196,7 +231,7 @@ fn main() {
         }
     }
     el.run(move |ev,_,flow|{
-    *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(150));
+    *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(if compact.busy(){12}else{150}));
     let send=|v:Value|{let _=tx.send(v);};let show=|v:Value|{let _=view.evaluate_script(&format!("window.receive?.({v})"));};
     match ev{
         Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{
@@ -212,6 +247,29 @@ fn main() {
             if let Some(m)=v.get("fromUi"){
                 if switching_now { return; }
                 match m["op"].as_str(){
+                    Some("smoke") if widget_test=>{
+                        widget_probe.push(json!({"width":win.inner_size().width,"height":win.inner_size().height,"css":m["width"],"customSelect":m["customSelect"]}));
+                        let _=view.evaluate_script("action('minimize')");
+                    },
+                    Some("widgetProbe") if widget_test=>{
+                        widget_probe.push(json!({"width":win.inner_size().width,"height":win.inner_size().height,"css":m["width"],"mini":m["mini"],"text":m["text"],"fits":m["fits"]}));
+                        if m["mini"]==true{let _=view.evaluate_script("action('expandWidget')");}
+                        else {let _=fs::write("widget-test.json",json!(widget_probe).to_string());send(json!({"op":"quit"}));}
+                    },
+                    Some("window") if (!check || widget_test) && (m["action"]=="widget" || m["action"]=="expand")=>{
+                        entering=if compact.busy(){entering}else{m["action"]=="widget"};
+                        if compact.change(&win,entering,m["animate"]!=false){
+                            show(json!({"type":"widgetMotion","mini":entering}));
+                            *flow=ControlFlow::WaitUntil(Instant::now());
+                        }else if !compact.busy(){show(json!({"type":"widgetState","mini":compact.active(),"pinned":compact.pinned}));}
+                    },
+                    Some("window") if compact.active() && !check=>{
+                        if !compact.busy(){match m["action"].as_str(){
+                            Some("drag")=>window::command(&win,m),
+                            Some("pin")=>{compact.pinned = !compact.pinned;win.set_always_on_top(compact.pinned);show(json!({"type":"widgetPin","pinned":compact.pinned}));},
+                            Some("minimize")=>win.set_minimized(true),_=>{}
+                        }}
+                    },
                     Some("smoke") if visual=>{
                         win.set_visible(true);
                         let _=view.evaluate_script(include_str!("../tests/desktop.js"));
@@ -220,6 +278,12 @@ fn main() {
                     Some("smoke") if check=>{let _=fs::write("lumadeck-smoke.json",m.to_string());send(json!({"op":"quit"}));},
                     Some("smoke"|"stage")=>{},
                     Some("ready")=>send(m.clone()),
+                    Some("gameKey"|"hotkey")=>{},
+                    Some("retryGameKey") if !check=>{
+                        let enabled=cfg.game_key_enabled(&machine);
+                        registered=enabled && unsafe{game_key(1)}!=0;
+                        show(json!({"type":"gameKeyStatus","registered":registered,"enabled":enabled}));
+                    },
                     Some("material")=>{
                         let blur = m["blur"].as_u64().unwrap_or(40).min(100) as u8;
                         if let Some(glass) = glass.as_ref() {
@@ -236,7 +300,8 @@ fn main() {
                 }
             }else{
                 if check && v["type"]=="init" { v["diagnostic"] = json!(true); }
-                let tag=v["type"].as_str().unwrap_or("");
+                let kind=v["type"].clone();
+                let tag=kind.as_str().unwrap_or("");
                 if tag=="permissionReady" && !check {
                     let target = unsafe { elevated() } == 0;
                     let result = unsafe { switch_user_mode(win.hwnd() as _,target as i32) };
@@ -246,16 +311,34 @@ fn main() {
                 }
                 if tag=="error" { switching_now=false; }
                 if tag=="init"||tag=="saved"{
+                    if tag=="init" {machine=v["info"].clone();}
+                    let previous=cfg.game_key_enabled(&machine);
                     if let Ok(c)=serde_json::from_value::<Config>(v["config"].clone()){
                         if !check && c.hotkeys!=cfg.hotkeys{let n=unsafe{keys(c.hotkeys as i32)};if n>0{show(json!({"type":"error","text":format!("有 {n} 个快捷键已被其他程序占用")}))}}
                         cfg=c;
                     }
+                    let enabled=cfg.game_key_enabled(&machine);
+                    if !check && (tag=="init" || previous!=enabled || enabled && !registered) {
+                        registered=unsafe{game_key(enabled as i32)}!=0 && enabled;
+                        last_game=None;
+                    }
+                    v["gKeyRegistered"]=json!(registered);
+                    v["gKeyEnabled"]=json!(enabled);
                     if tag=="init"{
                         initialized=true;
                         maximized=win.is_maximized();
                         show(json!({"type":"windowState","maximized":maximized}));
                         if !check && (!startup || !cfg.start_hidden){win.set_visible(true)}
                     }
+                }
+                if !check && tag=="state" && game_running!=(v["gActive"]==true){
+                    game_running=v["gActive"]==true;
+                    let msg=if game_running {"G 模式已开启"} else {"G 模式已关闭，已确认散热档位"};
+                    unsafe {game_notice(wide(msg).as_ptr(),0)};
+                    show(json!({"type":"gameNotice","text":msg,"failed":false}));
+                }
+                if !check && tag=="gameNotice" && let Some(msg)=v["text"].as_str(){
+                    unsafe{game_notice(wide(msg).as_ptr(),1)};
                 }
                 if v["type"]=="sample" && !check{
                     let ids:Vec<String>=cfg.prefs.iter().filter(|(k,p)|p.tray&&!p.hidden&&v["data"]["values"][k].is_number()).map(|(k,_)|k.clone()).collect();
@@ -268,17 +351,21 @@ fn main() {
  if tag=="exit"{*flow=ControlFlow::Exit;}else if initialized{show(v);}
             }
         },
+        Event::MainEventsCleared if compact.busy()=>{
+            if compact.step(&win,entering){show(json!({"type":"widgetState","mini":compact.active(),"pinned":compact.pinned}));}
+        },
         Event::MainEventsCleared if last.elapsed()>Duration::from_millis(120)=>{
             last=Instant::now();if switching_now{return;}
             if check{if started.elapsed()>Duration::from_secs(20){*flow=ControlFlow::Exit;}}else{
                 let code=unsafe{tray_next()};match code{
-                    1000..=1999=>{win.set_visible(true);win.set_minimized(false);win.set_focus();if code>1000{show(json!({"type":"select","id":tray.get((code-1001)as usize)}))}},
+                    1000..=1999=>{win.set_visible(true);win.set_minimized(false);win.set_focus();if compact.active(){entering=false;compact.change(&win,false,false);show(json!({"type":"widgetMotion","mini":false}));}
+                    if code>1000{show(json!({"type":"select","id":tray.get((code-1001)as usize)}))}},
                     2000.. =>send(json!({"op":"reset","id":if code>2000{tray.get((code-2001)as usize)}else{None}})),
-                    10=>send(json!({"op":"pause"})),12=>send(json!({"op":"stop"})),13=>send(json!({"op":"quit"})),100..=127=>send(json!({"op":"hotkey","n":code-100})),_=>{}
+                    10=>send(json!({"op":"pause"})),12=>send(json!({"op":"stop"})),13=>send(json!({"op":"quit"})),126=>{if registered && last_game.is_none_or(|t| t.elapsed()>=Duration::from_millis(750)) {last_game=Some(Instant::now());send(json!({"op":"gameKey"}));}},100..=127=>send(json!({"op":"hotkey","n":code-100})),_=>{}
                 }
             }
         },
-        Event::LoopDestroyed=>{drop(glass.take());if !check{unsafe{keys(0);tray_finish()}}
+        Event::LoopDestroyed=>{drop(glass.take());if !check{unsafe{game_key(0);keys(0);tray_finish()}}
  if let Some(t)=worker.take() && (t.is_finished()||!check){let _=t.join();}
  if restart{unsafe{windows_sys::Win32::Foundation::CloseHandle(lock as _)};let _=std::process::Command::new(std::env::current_exe().unwrap()).spawn();}},_=>{}
     }
