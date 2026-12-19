@@ -5,7 +5,8 @@ use tao::{dpi::LogicalSize, platform::windows::WindowExtWindows, window::Window}
 use windows_sys::Win32::{
     Foundation::RECT,
     Graphics::Dwm::{
-        DWMNCRP_DISABLED, DWMNCRP_USEWINDOWSTYLE, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute,
+        DWMNCRP_DISABLED, DWMNCRP_USEWINDOWSTYLE, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
     },
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
     UI::WindowsAndMessaging::*,
@@ -21,6 +22,7 @@ pub struct Widget {
     expanded: bool,
     motion: Option<Motion>,
     chrome: Option<i32>,
+    island_frame: Option<(bool, bool)>,
     pub pinned: bool,
 }
 struct Motion {
@@ -127,13 +129,20 @@ impl Widget {
             } else {
                 DWMNCRP_USEWINDOWSTYLE
             };
-            unsafe {
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_NCRENDERING_POLICY as u32,
-                    (&raw const policy).cast(),
-                    4,
-                );
+            // The system rounds and shadows the rectangular host, independently
+            // of the WebView's capsule. Reapply after material changes, too.
+            let corners = if compact {
+                DWMWCP_DONOTROUND
+            } else {
+                DWMWCP_ROUND
+            };
+            for (key, value) in [
+                (DWMWA_NCRENDERING_POLICY, policy),
+                (DWMWA_WINDOW_CORNER_PREFERENCE, corners),
+            ] {
+                unsafe {
+                    DwmSetWindowAttribute(hwnd, key as u32, (&raw const value).cast(), 4);
+                }
             }
         }
         let mask = (WS_CAPTION | WS_THICKFRAME | WS_POPUP) as i32;
@@ -279,6 +288,13 @@ impl Widget {
                 if self.island() { 40. } else { 110. },
             )));
             Self::pin(win, self.pinned);
+            // Tao otherwise reserves an invisible resize frame even for a popup.
+            if self.island() {
+                self.island_frame = Some((win.has_undecorated_shadow(), win.is_resizable()));
+                win.set_undecorated_shadow(false);
+                win.set_resizable(false);
+                self.chrome(win, true);
+            }
             let extra = margins(win);
             if self.island() {
                 let dock = island_rect(work, win.scale_factor(), self.island_dock, false, extra);
@@ -305,6 +321,10 @@ impl Widget {
             }
             Self::pin(win, false);
             self.chrome(win, false);
+            if let Some((shadow, resizable)) = self.island_frame.take() {
+                win.set_undecorated_shadow(shadow);
+                win.set_resizable(resizable);
+            }
             self.normal.unwrap().1
         };
         self.motion = Some(Motion {

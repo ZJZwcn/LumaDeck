@@ -1,4 +1,4 @@
-# 功能与验证范围 · 0.1.7
+# 功能与验证范围 · 0.1.10
 
 对照 [AlienRGB Control](https://github.com/T-Troll/alien-tools/blob/10.2.1/Doc/alienrgb-gui.md)、[AlienFan GUI](https://github.com/T-Troll/alien-tools/blob/10.2.1/Doc/alienfan-gui.md) 和 [Alien Monitor](https://github.com/T-Troll/alien-tools/blob/10.2.1/Doc/alien-mon.md)。本版未达到原版全部功能等价。
 
@@ -15,5 +15,7 @@
 
 **代码边界：** `src/keyboard.rs` 识别键盘能力、转换旧方案并限制写入；`src/model.rs` 计算曲线、灯效和方案优先级；`src/engine.rs` 串行处理指令并管理恢复；`src/board.rs` 封装硬件调用；`native/bridge.cpp` 负责系统集成；`vendor/` 保留 T-Troll 的 C++ SDK，并针对设备长度、空值与资源释放做适配。感谢上游作者，以及 Gurjot95、Kalbert312 等硬件控制开源项目贡献者。图标使用 Phosphor，插画与背景为本项目制作。
 
+
+**0.1.10 桌面挂件：** 通过 `--widget-island-test` 和 `--widget-glass-test` 在 Windows 11、125% 缩放、WebView2 下检查安装版。使用模拟指标及自建背景。灵动岛的收起、悬停展开、移开收起、切回玻璃再返回和中途还原均完成。在 508 × 300 采样图内，四种状态原生窗口矩形以外的像素均与原背景一致。另检查了玻璃的深浅主题、光源、融合、白底、条纹、模糊、关闭折射与不透明回退。不同系统版本、显卡和缩放比例下的视觉效果需另行验证。未写入硬件。
 
 **0.1.7 验证：** 通过 `--widget-test` 使用模拟数据在 Windows WebView2 中完成真实缩放、还原和 G 键注册检查。检查程序只在自己窗口内模拟两种快捷键消息，验证普通 F9 被忽略且 F17 到达 G 模式入口，无硬件控制线程。使用合成数据验证单区灯光曲线、模式切换、暂停与状态显示。未测试实体 G 键触发、G 模式实际切换、系统通知可见性和真实灯效输出。

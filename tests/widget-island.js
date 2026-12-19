@@ -11,6 +11,9 @@
       kind: document.documentElement.dataset.material,
       text: $("#widget").innerText,
       fit:
+        (!islandActive ||
+          ($("#widget").offsetWidth === innerWidth &&
+            $("#widget").offsetHeight === innerHeight)) &&
         $("#widget").scrollHeight < innerHeight + 1 &&
         $("#widget").scrollWidth < innerWidth + 1,
     });
