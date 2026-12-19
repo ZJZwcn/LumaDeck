@@ -59,7 +59,9 @@ pub fn layouts() -> Vec<Layout> {
                         name: f[3].into(),
                         flags: number(2) as u16,
                         pos,
-                        vk: (number(2) >> 16) as u16,
+                        // The CSV packs the extended-key marker above the VK byte.
+                        // GetAsyncKeyState and saved layouts both use the VK alone.
+                        vk: ((number(2) >> 16) & 0xff) as u16,
                     });
                 }
             }
@@ -532,7 +534,29 @@ mod regression {
         );
     }
     #[test]
+    fn g16_compatible_layout_survives_save_and_reload() {
+        let mut l = lamp();
+        let mut map = layouts()
+            .into_iter()
+            .find(|m| m.model.contains("G16 7630") && m.device == 0x0d62_ccbc)
+            .unwrap();
+        map.device = l.device;
+        map.keys.retain(|k| k.pos < 1024);
+        let vk = |name: &str| map.keys.iter().find(|k| k.name == name).unwrap().vk;
+        assert_eq!((vk("HOME"), vk("UP"), vk("Right Ctrl")), (0x24, 0x26, 0xa3));
+        assert_eq!(vk("W"), 0x57);
+        l.custom = Some(map);
+        l.check().unwrap();
+        let saved = serde_json::to_vec(&l).unwrap();
+        let loaded: Light = serde_json::from_slice(&saved).unwrap();
+        loaded.check().unwrap();
+        assert_eq!(l, loaded);
+    }
+    #[test]
     fn untrusted_map_rejected() {
+        let mut l = lamp();
+        l.custom.as_mut().unwrap().keys[0].vk = 0x124;
+        assert!(l.check().is_err());
         let mut l = lamp();
         l.custom.as_mut().unwrap().width = 0;
         assert!(l.check().is_err());

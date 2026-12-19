@@ -539,6 +539,17 @@ impl Session {
                 self.poll = Instant::now()
             }
             "hotkey" => self.hotkey(n()? as usize)?,
+            "switchPermission" => {
+                if self.auto
+                    || self.light.is_some()
+                    || self.board.original.is_some()
+                    || !self.curves.is_empty()
+                    || self.calibration.is_some()
+                {
+                    return Err("请先停止控制并恢复风扇，再切换权限。".into());
+                }
+                self.send(json!({"type":"permissionReady"}));
+            }
             "rescan" => {
                 self.stop()?;
                 self.send(json!({"type":"restart"}));

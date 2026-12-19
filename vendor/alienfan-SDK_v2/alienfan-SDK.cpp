@@ -9,6 +9,20 @@
 
 namespace AlienFan_SDK {
 
+    // WebView2 may initialize COM security first. Specify the required identity
+    // on these WMI proxies, independent of the process-wide COM defaults.
+    static HRESULT localProxy(IUnknown* proxy) {
+        return CoSetProxyBlanket(proxy, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+            RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
+    }
+    class ScopedBstr {
+        BSTR value;
+    public:
+        explicit ScopedBstr(const wchar_t* text) : value(SysAllocString(text)) {}
+        ~ScopedBstr() { SysFreeString(value); }
+        operator BSTR() const { return value; }
+    };
+
 	Control::Control() {
 
 #ifdef _TRACE_
@@ -18,7 +32,7 @@ namespace AlienFan_SDK {
         m_Refresher = nullptr;
 		CoInitializeEx(nullptr, COINIT::COINIT_MULTITHREADED);
 		CoInitializeSecurity(nullptr, -1, nullptr, nullptr,
-			RPC_C_AUTHN_LEVEL_NONE, //RPC_C_AUTHN_LEVEL_CONNECT,
+			RPC_C_AUTHN_LEVEL_DEFAULT,
 			RPC_C_IMP_LEVEL_IMPERSONATE,
 			nullptr, EOAC_NONE, nullptr);
 
@@ -26,18 +40,21 @@ namespace AlienFan_SDK {
 		CoCreateInstance(CLSID_WbemRefresher, NULL,	CLSCTX_INPROC_SERVER, IID_IWbemRefresher, (void**)&m_Refresher);
 		if(!m_WbemLocator || !m_Refresher) return;
         m_Refresher->QueryInterface(IID_IWbemConfigureRefresher, (void**)&m_pConfig);
-		m_WbemLocator->ConnectServer((BSTR)L"ROOT\\WMI", nullptr, nullptr, nullptr, WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &m_WbemServices);
+		m_WbemLocator->ConnectServer(ScopedBstr(L"ROOT\\WMI"), nullptr, nullptr, nullptr, WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &m_WbemServices);
 		// Windows bug with disk drives list
-		//m_WbemLocator->ConnectServer((BSTR)L"ROOT\\Microsoft\\Windows\\Storage", nullptr, nullptr, nullptr, NULL, nullptr, nullptr, &m_DiskService);
-		//IEnumWbemClassObject* enum_obj;
-		//if (m_DiskService->CreateInstanceEnum((BSTR)L"MSFT_PhysicalDisk", 0, NULL, &enum_obj) == S_OK) {
+		//m_WbemLocator->ConnectServer(ScopedBstr(L"ROOT\\Microsoft\\Windows\\Storage"), nullptr, nullptr, nullptr, NULL, nullptr, nullptr, &m_DiskService);
+		//IEnumWbemClassObject* enum_obj = nullptr;
+		//if (m_DiskService->CreateInstanceEnum(ScopedBstr(L"MSFT_PhysicalDisk"), 0, NULL, &enum_obj) == S_OK) {
 		//	enum_obj->Release();
 		//}
 		//m_DiskService->Release();
 		// End Windows bugfix
-		m_WbemLocator->ConnectServer((BSTR)L"ROOT\\Microsoft\\Windows\\Storage\\Providers_v2", nullptr, nullptr, nullptr, WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &m_DiskService);
-		m_WbemLocator->ConnectServer((BSTR)L"ROOT\\LibreHardwareMonitor", nullptr, nullptr, nullptr, WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &m_OHMService);
+		m_WbemLocator->ConnectServer(ScopedBstr(L"ROOT\\Microsoft\\Windows\\Storage\\Providers_v2"), nullptr, nullptr, nullptr, WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &m_DiskService);
+		m_WbemLocator->ConnectServer(ScopedBstr(L"ROOT\\LibreHardwareMonitor"), nullptr, nullptr, nullptr, WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &m_OHMService);
 		m_WbemLocator->Release();
+        if (m_WbemServices) localProxy(m_WbemServices);
+        if (m_DiskService) localProxy(m_DiskService);
+        if (m_OHMService) localProxy(m_OHMService);
 	}
 
 	Control::~Control() {
@@ -68,9 +85,9 @@ namespace AlienFan_SDK {
 			VARIANT parameters = { VT_I4 };
 			parameters.uintVal = ALIENFAN_INTERFACE{ dev_controls[com], 
 				(sysType == 1 && arg1 == 0xb) ? (byte)0x1 : arg1, arg2, 0 }.args;
-			m_InParamaters->Put(L"arg2", NULL, &parameters, 0);
+			if (FAILED(m_InParamaters->Put(L"arg2", NULL, &parameters, 0))) return -1;
 			if (SUCCEEDED(m_WbemServices->ExecMethod(m_instancePath.bstrVal,
-				commandList[functionID[sysType][com]], 0, NULL, m_InParamaters, &m_outParameters, NULL)) && m_outParameters) {
+				ScopedBstr(commandList[functionID[sysType][com]]), 0, NULL, m_InParamaters, &m_outParameters, NULL)) && m_outParameters) {
 				m_outParameters->Get(L"argr", 0, &result, nullptr, nullptr);
 				m_outParameters->Release();
 			}
@@ -126,19 +143,20 @@ namespace AlienFan_SDK {
 	}
 
 	bool Control::Probe(bool diskSensors) {
-		IEnumWbemClassObject* enum_obj;
+		IEnumWbemClassObject* enum_obj = nullptr;
 #ifdef _TRACE_
 		if (m_WbemServices)
 			printf("WMI connect succesful!\n");
 #endif
-		if (m_WbemServices && (isAlienware = SUCCEEDED(m_WbemServices->GetObject((BSTR)L"AWCCWmiMethodFunction", NULL, nullptr, &m_AWCCGetObj, nullptr)))) {
+		if (m_WbemServices && (isAlienware = SUCCEEDED(m_WbemServices->GetObject(ScopedBstr(L"AWCCWmiMethodFunction"), NULL, nullptr, &m_AWCCGetObj, nullptr)))) {
 #ifdef _TRACE_
 			printf("AWCC section detected!\n");
 #endif
 			// need to get instance
-			if (SUCCEEDED(m_WbemServices->CreateInstanceEnum((BSTR)L"AWCCWmiMethodFunction", WBEM_FLAG_FORWARD_ONLY, NULL, &enum_obj))) {
+			if (SUCCEEDED(m_WbemServices->CreateInstanceEnum(ScopedBstr(L"AWCCWmiMethodFunction"), WBEM_FLAG_FORWARD_ONLY, NULL, &enum_obj))) {
 
-				IWbemClassObject* spInstance;
+				localProxy(enum_obj);
+                IWbemClassObject* spInstance = nullptr;
 				ULONG uNumOfInstances = 0;
 				if (enum_obj->Next(10000, 1, &spInstance, &uNumOfInstances)==S_OK && uNumOfInstances && spInstance) {
 					spInstance->Get((BSTR)L"__Path", 0, &m_instancePath, 0, 0);

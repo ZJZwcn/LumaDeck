@@ -29,6 +29,8 @@ unsafe extern "C" {
     fn tray_next() -> i32;
     fn tray_icon(id: i32, value: i32, color: i32, invert: i32, tip: *const u16);
     fn keys(on: i32) -> i32;
+    fn switch_user_mode(hwnd: *mut std::ffi::c_void, admin: i32) -> u32;
+    fn elevated() -> i32;
 }
 fn html() -> String {
     let css = include_str!("../ui/style.css");
@@ -101,22 +103,39 @@ fn main() {
     let startup = arg("--startup");
     let visual = arg("--visual-test");
     let check = arg("--smoke-test") || visual;
-    let lock = unsafe {
-        CreateMutexW(
-            ptr::null(),
-            0,
-            wide(if check {
-                "Local\\LumaDeck.Check"
-            } else {
-                "Local\\LumaDeck.Control"
-            })
-            .as_ptr(),
-        )
-    };
-    let lock = lock as isize;
-    if lock == 0 || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    let switching = arg("--switch-admin") || arg("--switch-normal");
+    if switching && (check || startup || arg("--switch-admin") != (unsafe { elevated() } != 0)) {
         return;
     }
+    // A new process has to wait until the previous worker and its tray have exited.
+    // A standard user may not be able to open the elevated instance's mutex.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let lock = loop {
+        let handle = unsafe {
+            CreateMutexW(
+                ptr::null(),
+                0,
+                wide(if check {
+                    "Local\\LumaDeck.Check"
+                } else {
+                    "Local\\LumaDeck.Control"
+                })
+                .as_ptr(),
+            )
+        };
+        if !handle.is_null() {
+            if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                break handle as isize;
+            }
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(handle);
+            }
+        }
+        if !switching || Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let el = EventLoopBuilder::<Value>::with_user_event().build();
     let proxy = el.create_proxy();
     let ui = el.create_proxy();
@@ -139,6 +158,10 @@ fn main() {
     let mut maximized = false;
     let mut ctx = WebContext::new(Some(engine::folder().join(if check {
         "Smoke"
+    } else if unsafe { elevated() } != 0 {
+        // A WebView2 profile may still be open while its previous host exits.
+        // Never reuse a running browser across Windows integrity levels.
+        "BrowserAdmin"
     } else {
         "Browser"
     })));
@@ -164,6 +187,7 @@ fn main() {
     let mut last = Instant::now();
     let started = last;
     let mut restart = false;
+    let mut switching_now = false;
     if !check {
         unsafe {
             tray_start(win.hwnd() as _);
@@ -183,8 +207,9 @@ fn main() {
                 show(json!({"type":"windowState","maximized":maximized}));
             }
         },
-        Event::UserEvent(v)=>{
+        Event::UserEvent(mut v)=>{
             if let Some(m)=v.get("fromUi"){
+                if switching_now { return; }
                 match m["op"].as_str(){
                     Some("smoke") if visual=>{
                         win.set_visible(true);
@@ -192,6 +217,7 @@ fn main() {
                     },
                     Some("stage") if visual=>{let _=fs::write("visual-stage.json",m.to_string());if m["name"]=="finished"{send(json!({"op":"quit"}));}},
                     Some("smoke") if check=>{let _=fs::write("lumadeck-smoke.json",m.to_string());send(json!({"op":"quit"}));},
+                    Some("smoke"|"stage")=>{},
                     Some("ready")=>send(m.clone()),
                     Some("material")=>{
                         let blur = m["blur"].as_u64().unwrap_or(40).min(100) as u8;
@@ -208,7 +234,16 @@ fn main() {
                     _=>send(m.clone())
                 }
             }else{
+                if check && v["type"]=="init" { v["diagnostic"] = json!(true); }
                 let tag=v["type"].as_str().unwrap_or("");
+                if tag=="permissionReady" && !check {
+                    let target = unsafe { elevated() } == 0;
+                    let result = unsafe { switch_user_mode(win.hwnd() as _,target as i32) };
+                    if result==0 {switching_now=true;send(json!({"op":"quit"}));}
+                    else {show(json!({"type":"error","text":if result==1223 {"已取消授权，仍为普通权限。"} else {"切换未完成，已保留当前窗口。请检查 Windows 资源管理器是否正在运行。"}}));}
+                    return;
+                }
+                if tag=="error" { switching_now=false; }
                 if tag=="init"||tag=="saved"{
                     if let Ok(c)=serde_json::from_value::<Config>(v["config"].clone()){
                         if !check && c.hotkeys!=cfg.hotkeys{let n=unsafe{keys(c.hotkeys as i32)};if n>0{show(json!({"type":"error","text":format!("有 {n} 个快捷键已被其他程序占用")}))}}
@@ -221,7 +256,7 @@ fn main() {
                         if !check && (!startup || !cfg.start_hidden){win.set_visible(true)}
                     }
                 }
-                if tag=="sample" && !check{
+                if v["type"]=="sample" && !check{
                     let ids:Vec<String>=cfg.prefs.iter().filter(|(k,p)|p.tray&&!p.hidden&&v["data"]["values"][k].is_number()).map(|(k,_)|k.clone()).collect();
                     for i in ids.len()..tray.len(){unsafe{tray_icon(i as i32+1,0,0,0,ptr::null())}}
                     for(i,id)in ids.iter().enumerate(){let p=&cfg.prefs[id];let x=v["data"]["values"][id].as_f64().unwrap_or(0.);let alarm=p.alarm && if p.below{x<p.threshold}else{x>=p.threshold};let [r,g,b]=if alarm{[255,88,78]}else{rgb(&p.color).unwrap_or([80,216,238])};let color=i32::from_le_bytes([r,g,b,0]);let name=if p.alias.is_empty(){id}else{&p.alias};let range=&v["range"][id];let tip=wide(&format!("{name}  当前 {x:.0}   最低 {}   最高 {}",range[0],range[1]));unsafe{tray_icon(i as i32+1,x.round()as i32,color,p.invert as i32,tip.as_ptr())}}
@@ -233,7 +268,8 @@ fn main() {
             }
         },
         Event::MainEventsCleared if last.elapsed()>Duration::from_millis(120)=>{
-            last=Instant::now();if check{if started.elapsed()>Duration::from_secs(20){*flow=ControlFlow::Exit;}}else{
+            last=Instant::now();if switching_now{return;}
+            if check{if started.elapsed()>Duration::from_secs(20){*flow=ControlFlow::Exit;}}else{
                 let code=unsafe{tray_next()};match code{
                     1000..=1999=>{win.set_visible(true);win.set_minimized(false);win.set_focus();if code>1000{show(json!({"type":"select","id":tray.get((code-1001)as usize)}))}},
                     2000.. =>send(json!({"op":"reset","id":if code>2000{tray.get((code-2001)as usize)}else{None}})),

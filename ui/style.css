@@ -1608,3 +1608,33 @@ aside {
     border: 2px solid Highlight;
   }
 }
+
+.permission {
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--control));
+  color: var(--accent);
+  min-height: 32px;
+  gap: 6px;
+  white-space: nowrap;
+}
+.permission svg {
+  width: 16px;
+  height: 16px;
+}
+@media (max-height: 700px) and (min-width: 901px) {
+  aside .foot {
+    padding-top: 6px;
+    gap: 2px;
+  }
+  aside .status {
+    padding-top: 7px;
+    margin-top: 4px;
+  }
+  aside .brand {
+    margin-bottom: 12px;
+  }
+  aside .nav {
+    min-height: 38px;
+    height: 38px;
+  }
+}

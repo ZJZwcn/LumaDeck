@@ -119,6 +119,42 @@ try {
     cfg.mode_names[161] = "均衡";
     render();
   });
+  assert.deepEqual(
+    await p.evaluate(() =>
+      window.cmds.map((m) => m.op).filter((op) => op !== "material"),
+    ),
+    ["ready"],
+  );
+  const permission = p.locator("#status [data-act=switchPermission]");
+  assert.equal(await permission.innerText(), "切换为普通权限");
+  await permission.click();
+  await click("cancel");
+  assert.equal(
+    await p.evaluate(() =>
+      window.cmds.some((m) => m.op === "switchPermission"),
+    ),
+    false,
+  );
+  await permission.click();
+  await click("confirm");
+  assert.equal(
+    await p.evaluate(
+      () => window.cmds.filter((m) => m.op === "switchPermission").length,
+    ),
+    1,
+  );
+  await p.evaluate(() => {
+    window.receive({ type: "state", manual: true, power: true, paused: false });
+  });
+  assert.equal(await permission.count(), 0);
+  await p.evaluate(() => {
+    window.receive({
+      type: "state",
+      manual: false,
+      power: false,
+      paused: false,
+    });
+  });
   await snap("overview");
   if (process.env.LUMA_VISUAL)
     await p.screenshot({
@@ -470,6 +506,52 @@ try {
     go(1);
   });
   assert.equal(await p.evaluate(() => light()), null);
+  assert.match(await p.locator("main").innerText(), /已识别 G16 7630/);
+  assert.equal(await permission.innerText(), "以管理员身份运行");
+  await p.evaluate(() => (window.cmds = []));
+  await click("useG16");
+  const g16 = await p.evaluate(() => structuredClone(light()));
+  assert.equal(g16.device, 0x0d623740);
+  assert.equal(g16.custom.device, g16.device);
+  assert.equal(g16.custom.keys.find((k) => k.name === "DELETE").vk, 46);
+  assert.ok(g16.custom.keys.every((k) => k.vk <= 254));
+  assert.equal(g16.custom.keys.find((k) => k.name === "W").id, 43);
+  assert.equal(
+    await p.evaluate(() =>
+      window.cmds.some((m) =>
+        ["save", "apply", "lights", "testLamp"].includes(m.op),
+      ),
+    ),
+    false,
+  );
+  await permission.click();
+  assert.match(await p.locator("dialog").innerText(), /保存/);
+  await click("confirm");
+  assert.deepEqual(
+    await p.evaluate(() =>
+      window.cmds.map((m) => m.op).filter((op) => op !== "material"),
+    ),
+    ["save", "switchPermission"],
+  );
+  await p.evaluate(() => {
+    info.model = "Dell G15 5530";
+    window.receive({ type: "init", info, layouts });
+  });
+  assert.equal(await p.locator("[data-act=useG16]").count(), 0);
+  await p.evaluate(() => {
+    info.model = "Dell G16 7630";
+    info.devices[0].api = 4;
+    window.receive({ type: "init", info, layouts });
+  });
+  assert.equal(await p.locator("[data-act=useG16]").count(), 0);
+  await p.evaluate(() => {
+    info.devices[0].api = 5;
+    window.receive({ type: "init", info, layouts });
+    go(1);
+  });
+  console.log(
+    "PASS: no startup smoke, admin/normal, cancel, dirty save, active control, G16 3740 mapping guards",
+  );
   await p.locator("#mapEditor summary").click();
   await click("makeMap");
   await click("insertKey");

@@ -13,6 +13,7 @@ fn main() {
         .file("vendor/alienfan-SDK_v2/alienfan-SDK.cpp")
         .file("vendor/AlienRGB_SDK/AlienRGB_SDK.cpp")
         .file("native/bridge.cpp")
+        .file("native/permissions.cpp")
         .compile("alien");
     cc::Build::new()
         .cpp(true)

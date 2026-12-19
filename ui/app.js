@@ -110,13 +110,19 @@ let info,
   editing = false,
   layoutPreview,
   curvesDraft = {},
-  lastSample = 0;
+  lastSample = 0,
+  diagnostic = false,
+  previewG16 = null;
 const send = (op, extra = {}) =>
   window.ipc?.postMessage(JSON.stringify({ op, ...extra }));
 const profile = () => cfg.profiles[cfg.active],
   light = () => profile().light,
   group = () => light().zones[zone],
-  layout = () => light()?.custom || layouts[light()?.layout] || layoutPreview;
+  layout = () =>
+    light()?.custom ||
+    layouts[light()?.layout] ||
+    previewG16?.custom ||
+    layoutPreview;
 const defaultZone = () => ({
   ids: [],
   effect: "wave",
@@ -286,7 +292,7 @@ function modeOptions() {
   );
 }
 function gReason() {
-  if (!info.admin) return "请退出澄控，再右键选择“以管理员身份运行”。";
+  if (!info.admin) return "请点左下角或设备管理中的“以管理员身份运行”。";
   if (!info.firmware || !info.gmode) return "当前固件没有提供 G 模式。";
   if (live.ac !== true) return "请接通电源后再开启。";
   if (live.power === 171 && !state.power)
@@ -565,10 +571,46 @@ function applyTheme() {
 function active() {
   return state.light || state.power || state.auto;
 }
+function permissionButton() {
+  return btn(
+    "switchPermission",
+    info.admin ? "切换为普通权限" : "以管理员身份运行",
+    info.admin ? "user" : "shield-check",
+    "mini permission",
+  );
+}
+// This keyboard has the same Darfon V5 transport as the G16 template. The
+// matrix is a candidate, never a persisted binding until explicitly accepted.
+const darfonG16 = 0x0d623740;
+function g16Template() {
+  if (
+    !info.dellG ||
+    !/^(?:dell[ -]+)?g16[ -]+7630$/i.test(info.model.trim()) ||
+    !info.devices.some((d) => d.id === darfonG16 && d.api === 5)
+  )
+    return null;
+  return (
+    layouts.find(
+      (m) => m.device === 0x0d62ccbc && /g16[ -]+7630/i.test(m.model),
+    ) ?? null
+  );
+}
+function g16Light() {
+  const base = g16Template();
+  if (!base) return null;
+  const light = newLight(layouts.indexOf(base));
+  const map = structuredClone(base);
+  map.device = light.device = darfonG16;
+  map.name = "G16 7630 · 3740 兼容布局";
+  map.keys = map.keys.filter((k) => k.pos < 1024);
+  light.custom = map;
+  light.layout = 9999;
+  return light;
+}
 function status() {
   const el = $("#status");
   if (!el) return;
-  el.innerHTML = `<div class="row"><i class="dot ${state.paused ? "stopped" : ""}"></i>${state.paused ? "采样已暂停" : active() ? "控制中" : "只读监测"}</div><small>${state.auto ? "自动匹配方案" : state.gActive ? mode(171) + "已开启" : state.manual ? "风扇曲线生效中" : state.light ? "灯效已发送" : state.power ? "电源模式已接管" : info.admin ? "管理员权限" : "普通用户权限"}</small>${active() ? btn("stop", "停止控制", "stop", "mini") : ""}`;
+  el.innerHTML = `<div class="row"><i class="dot ${state.paused ? "stopped" : ""}"></i>${state.paused ? "采样已暂停" : active() ? "控制中" : "只读监测"}</div><small>${state.auto ? "自动匹配方案" : state.gActive ? mode(171) + "已开启" : state.manual ? "风扇曲线生效中" : state.light ? "灯效已发送" : state.power ? "电源模式已接管" : info.admin ? "管理员权限" : "普通用户权限"}</small>${active() ? btn("stop", "停止控制", "stop", "mini") : permissionButton()}`;
 }
 function render() {
   if (!cfg) return;
@@ -647,7 +689,7 @@ function overview() {
       return `<button class="card metric" data-act="metric:${id}" style="--key:${color}"><span class="label">${icon(ic)}${esc(sensorName(id))}</span><b><span data-read="${id}">—</span><i>%</i></b><canvas data-chart="${id}"></canvas></button>`;
     })
     .join("")}</div>
-<div class="split"><div class="card">${title("键盘与灯光", btn("go:1", "调整灯效", "caret-right", "text plain"))}${keyboard(true)}<div class="bottom between"><div class="meta">${icon("palette")}${light() ? fx[light().zones[0].effect] + " · 方案预览" : "布局示意 · 未匹配设备"}</div>${light() ? `<div class="meta">${icon("sun")}${light().brightness}%</div>` : ""}</div></div>
+<div class="split"><div class="card">${title("键盘与灯光", btn("go:1", "调整灯效", "caret-right", "text plain"))}${keyboard(true)}<div class="bottom between"><div class="meta">${icon("palette")}${light() ? fx[light().zones[0].effect] + " · 方案预览" : g16Template() ? "已识别 G16 键盘 · 兼容预览" : info.devices.length ? "已检测到灯光设备 · 请选择布局" : "布局示意 · 未检测到设备"}</div>${light() ? `<div class="meta">${icon("sun")}${light().brightness}%</div>` : ""}</div></div>
 <div class="card">${title("散热与性能", btn("go:2", "查看详情", "caret-right", "text plain"))}<div id="fanbrief"></div><div class="bottom meta" id="powerbrief"></div></div></div></div>`;
 }
 function keyboard(compact = false) {
@@ -662,7 +704,7 @@ function keyboard(compact = false) {
   return `<div class="keyboard ${compact ? "compact" : ""}" style="--cols:${cols}">${items.map(draw).join("")}</div>${!compact && keys.length && extra.length ? `<details><summary>其他灯位 · ${extra.length}</summary><div class="keyboard" style="--cols:12">${extra.map(draw).join("")}</div></details>` : ""}`;
 }
 function paintKeys() {
-  const l = light();
+  const l = light() || previewG16;
   const current = l?.zones[zone];
   const cells = $$("[data-led]");
   const isHome = page === 0;
@@ -719,9 +761,11 @@ function lighting() {
       .filter(([i]) => info.devices.some((d) => d.id === layouts[i].device)),
   );
   const dev = info.devices.find((d) => d.id === l?.device);
-  if (l?.custom) available[9999] = l.custom.name + " · 手动映射";
+  if (l?.custom)
+    available[9999] =
+      l.custom.name + (l.device === darfonG16 ? "" : " · 手动映射");
   return `<div class="stack"><div class="card stack">${title("灯位预览", `<div class="row">${btn("labels", showKeys ? "隐藏键名" : "显示键名", "eye", "mini")}${btn("go:5", "设备管理", "gear-six", "mini")}</div>`)}
-<div class="between"><span class="meta">${icon("keyboard")}${esc(dev ? deviceName(dev) : "等待匹配键盘")}</span>${sel("layout", { "-1": "选择已连接设备的布局", ...available }, l?.layout ?? -1)}</div>${keyboard()}${!dev ? notice(info.devices.length ? "请选择对应机型的布局。若找不到正确型号，可展开下方手动匹配灯位。" : "未发现支持的灯光设备。当前只显示布局示意。", true) : `<div class="between"><p>点击按键来选择灯位。多个灯区重叠时，后面的灯区优先。</p>${btn("clearKeys", "全部灯位", "keyboard", "mini")}</div>`}</div>${mapEditor()}
+<div class="between"><span class="meta">${icon("keyboard")}${esc(dev ? deviceName(dev) : g16Template() ? "Dell G16 7630 · 0D62:3740" : "等待匹配键盘")}</span>${sel("layout", { "-1": "选择已连接设备的布局", ...available }, l?.layout ?? -1)}</div>${keyboard()}${!l && g16Template() ? `<div class="between"><div><strong>已识别 G16 7630 键盘</strong><p>当前为同机型兼容预览，尚未校准逐键灯位。选择后可编辑，点击应用才会改变灯光。</p></div>${btn("useG16", "使用兼容布局", "keyboard", "primary")}</div>` : !dev ? notice(info.devices.length ? "请选择对应机型的布局。若找不到正确型号，可展开下方手动匹配灯位。" : "未发现支持的灯光设备。当前只显示布局示意。", true) : `<div class="between"><p>点击按键来选择灯位。多个灯区重叠时，后面的灯区优先。</p>${btn("clearKeys", "全部灯位", "keyboard", "mini")}</div>`}</div>${mapEditor()}
 ${
   l
     ? `<div class="duo"><div class="card stack">${title("灯区与效果", `<div class="row">${btn("addZone", "新增灯区", "plus", "mini", l.zones.length >= 64)}${btn("removeZone", "移除", "minus", "mini", l.zones.length < 2)}</div>`)}
@@ -782,7 +826,7 @@ function fansHTML() {
         (_, i) =>
           `<div class="line"><div class="fanbadge">${icon("fan")}</div><div class="grow"><span>风扇 ${i + 1}</span><div class="bar"><div style="width:${Math.min(100, live.values["percent:" + i] || 0)}%"></div></div></div><div class="reading">${pretty("rpm:" + i)}<small>RPM</small></div></div>`,
       ).join("")
-    : `<div class="row"><div class="fanbadge">${icon("fan")}</div><div class="grow"><h3>${info.admin ? "暂未读到风扇" : "尚未获得风扇权限"}</h3><p>${info.admin ? "请检查固件是否支持。" : "以管理员身份启动后查看转速。"}</p></div></div>`;
+    : `<div class="row"><div class="fanbadge">${icon("fan")}</div><div class="grow"><h3>${info.admin ? "风扇连接未就绪" : "读取风扇需要授权"}</h3><p>${info.admin ? "请在设备管理中重启并检测。" : "在左下角或设备管理中切换权限。"}</p></div></div>`;
 }
 function cooling() {
   const p = profile(),
@@ -799,7 +843,7 @@ function cooling() {
     "积极提升（保底）",
     "能效提升（保底）",
   ];
-  return `<div class="stack">${!info.firmware ? notice(info.admin ? "固件未返回兼容接口，仍可调整 Windows 睿频策略。" : "读取温度、转速和固件档位需要管理员权限。请先退出澄控，右键程序选择“以管理员身份运行”。", true) : ""}
+  return `<div class="stack">${!info.firmware ? notice(info.admin ? "固件未返回兼容接口，仍可调整 Windows 睿频策略。" : "读取温度、转速和固件档位需要管理员权限。可在左下角或偏好设置的设备管理中切换权限。", true) : ""}
 <div class="split"><div class="card stack">${title("电源模式", `<span class="meta" id="modeNow"></span>`)}${field("随方案使用的模式", sel("power", { none: "保持原模式", ...modeOptions() }, p.power ?? "none"))}${p.power > 0 && p.power !== 171 ? field("为这个模式起个名字", input("modeName", cfg.mode_names[p.power] || "", "text", 'maxlength="24" placeholder="例如：均衡"')) : ""}<p>${p.power === 0 ? "风扇在固件基础转速之上增压，不能直接设定转速。每个风扇至少需要一条曲线。" : p.power === 171 ? "接通电源后由固件提升散热与性能，风扇可能变响。手动曲线会暂停，拔掉电源时恢复原档位。" : "不同机型的档位定义不同，选择固件模式会交给电脑自动调节风扇。"}</p>${p.power === 171 ? `<p class="warm" id="gHint" aria-live="polite"></p>` : ""}<div class="actions">${btn("stop", "恢复原模式", "arrow-counter-clockwise", "", !state.power)}${btn("fan", p.power === 171 ? "开启" + mode(171) : "应用散热设置", "check", "primary", !info.firmware || p.power === null)}</div></div><div class="card">${title("实时转速")}<div id="fanbrief"></div></div></div><div id="blocker">${conflict(true)}</div>
 ${
   has
@@ -1005,10 +1049,10 @@ function profiles() {
   }<div class="actions">${btn("save", "保存方案", "floppy-disk")}${btn("apply", "应用当前方案", "play", "primary")}</div></div></div>${notice("自动切换只在本次运行期间生效。启用后将按应用和电源条件切换已保存的方案，保存更改会暂停自动切换。")}</div>`;
 }
 function settings() {
-  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}${info.devices.map((d) => line(d.name || "灯光设备", `<span class="pill">${layouts.filter((l) => l.device === d.id).length} 组布局</span>`, `VID ${(d.id >>> 16).toString(16).toUpperCase()} · PID ${(d.id & 65535).toString(16).toUpperCase()} · API ${d.api}`)).join("") || "<p>没有检测到兼容的灯光设备。</p>"}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
+  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}<div class="between"><strong>${info.admin ? "管理员权限" : "普通用户权限"}</strong>${permissionButton()}</div>${info.devices.map((d) => line(d.name || "灯光设备", `<span class="pill">${layouts.filter((l) => l.device === d.id).length} 组布局</span>`, `VID ${(d.id >>> 16).toString(16).toUpperCase()} · PID ${(d.id & 65535).toString(16).toUpperCase()} · API ${d.api}`)).join("") || "<p>没有检测到兼容的灯光设备。</p>"}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
 }
 function guide() {
-  return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.3</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
+  return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.4</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
     [
       "我可以只看数据吗？",
       "可以。启动时只读取数据，无需先退出旧版程序。开始控制前，请从托盘退出旧版灯光和风扇工具。",
@@ -1019,7 +1063,7 @@ function guide() {
     ],
     [
       "为什么风扇和温度显示为空？",
-      "先退出澄控，再右键程序选择以管理员身份运行。某些固件不支持控制；没有读到的数据会保留为空。",
+      "点击左下角“以管理员身份运行”并确认系统授权。某些固件不支持控制；没有读到的数据会保留为空。",
     ],
     [
       "怎样设置风扇？",
@@ -1186,6 +1230,31 @@ function action(key) {
     l = light(),
     val = (id) => +document.querySelector(`[data-val="${id}"]`).value;
   switch (act) {
+    case "useG16": {
+      const compatible = g16Light();
+      if (!compatible || l) return;
+      p.light = compatible;
+      zone = 0;
+      changed();
+      render();
+      return toast("已放入当前方案，可编辑或保存。尚未向键盘发送指令。");
+    }
+    case "switchPermission": {
+      if (active() || state.calibrating)
+        return toast("请先停止硬件控制，再切换权限。", true);
+      const switchNow = () => send("switchPermission");
+      const next = info.admin ? "切换为普通权限" : "以管理员身份运行";
+      return modal(
+        next + "？",
+        (dirty ? "先保存当前编辑，再" : "将") +
+          "重新打开澄控。" +
+          (info.admin
+            ? "普通权限下不读取固件风扇转速。"
+            : "请在 Windows 授权窗口中选择“是”。取消授权会保留当前窗口。"),
+        () => (dirty ? save(switchNow) : switchNow()),
+        dirty ? "保存并切换" : "重新打开",
+      );
+    }
     case "minimize":
     case "maximize":
       return send("window", { action: act });
@@ -1372,7 +1441,7 @@ function action(key) {
       let q =
         act === "copy"
           ? structuredClone(p)
-          : newProfile("新方案", l?.layout ?? -1);
+          : newProfile("新方案", l?.custom ? -1 : (l?.layout ?? -1));
       q.name =
         act === "copy"
           ? q.name.slice(0, 24) + " 副本"
@@ -1423,6 +1492,9 @@ function action(key) {
       let text = [
         needsLight
           ? `灯光：${fx[l.zones[0].effect]}，亮度 ${l.brightness}%。停止后可能保留最后的颜色。`
+          : "",
+        needsLight && l.device === darfonG16
+          ? "兼容布局未逐键实测，请先确认灯位。"
           : "",
         needsFan ? "电源：" + mode(p.power) + "。退出时尝试恢复原模式。" : "",
         "先保存全部编辑，再发送以上设置。",
@@ -1530,10 +1602,12 @@ window.receive = (m) => {
       else send("quit");
       break;
     case "init":
+      diagnostic = m.diagnostic === true;
       info = m.info;
       layouts = m.layouts;
       layoutPreview =
         layouts.find((l) => l.model.includes("G16 7630")) || layouts[0];
+      previewG16 = g16Light();
       cfg = initConfig(m.config);
       render();
       break;
@@ -1548,20 +1622,31 @@ window.receive = (m) => {
       }
       if (!lastSample) {
         render();
-        requestAnimationFrame(() =>
-          send("smoke", {
-            title: $("#top h1")?.textContent,
-            material: document.documentElement.dataset.material,
-            panes: $$(".glass-pane.lg-glass").length,
-            dellG: info.dellG,
-            gProfile: cfg.profiles.find((p) => p.power === 171)?.name,
-            controls: $$(".frame-button").length,
-            blur: cfg.glass_blur ?? DEFAULT_BLUR,
-            metrics: $$("[data-read]").length,
-            model: !!info.model,
-            keys: $$("[data-led]").length,
-          }),
-        );
+        if (diagnostic)
+          requestAnimationFrame(() =>
+            send("smoke", {
+              admin: info.admin,
+              firmware: info.firmware,
+              fans: info.fans,
+              rpm: Array.from(
+                { length: info.fans },
+                (_, i) => live.values["rpm:" + i],
+              ),
+              currentPower: live.power,
+              keyboard: light()?.device ?? previewG16?.device ?? null,
+              permission: $("[data-act=switchPermission]")?.title,
+              title: $("#top h1")?.textContent,
+              material: document.documentElement.dataset.material,
+              panes: $$(".glass-pane.lg-glass").length,
+              dellG: info.dellG,
+              gProfile: cfg.profiles.find((p) => p.power === 171)?.name,
+              controls: $$(".frame-button").length,
+              blur: cfg.glass_blur ?? DEFAULT_BLUR,
+              metrics: $$("[data-read]").length,
+              model: !!info.model,
+              keys: $$("[data-led]").length,
+            }),
+          );
       } else update();
       lastSample = Date.now();
       break;
@@ -1664,7 +1749,7 @@ setInterval(() => {
   if (
     cfg &&
     page <= 1 &&
-    light() &&
+    (light() || previewG16) &&
     !document.hidden &&
     !matchMedia("(prefers-reduced-motion:reduce)").matches
   )
