@@ -192,6 +192,9 @@ try {
     false,
   );
   await click("go:5");
+  assert.ok((await p.locator(".lg-switch").count()) >= 8);
+  assert.ok((await p.locator(".lg-glass.glass-pane").count()) >= 6);
+  assert.ok((await p.locator(".lg-slider").count()) === 1);
   const glass = p.locator("#glassBlur");
   assert.equal(await glass.inputValue(), "40");
   const background = () =>
@@ -199,8 +202,21 @@ try {
       () => window.cmds.filter((c) => c.op === "material").at(-1).blur,
     );
   const glassLevel = await background();
+  const track = await p.locator(".lg-slider").boundingBox();
+  await p.mouse.move(track.x + 0.4 * track.width, track.y + track.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(track.x + 0.75 * track.width, track.y + track.height / 2, {
+    steps: 12,
+  });
+  await p.mouse.up();
+  const dragged = Number(await glass.inputValue());
+  assert.ok(dragged >= 70 && dragged <= 80, `drag stopped at ${dragged}`);
+  assert.equal(await background(), dragged);
+  assert.equal(await p.locator("#blurValue").innerText(), `${dragged}%`);
   for (const level of [0, 40, 100]) {
-    await glass.fill(String(level));
+    await glass.press("Home");
+    if (level === 40) for (let i = 0; i < 4; i++) await glass.press("PageUp");
+    if (level === 100) await glass.press("End");
     assert.equal(await p.locator("#blurValue").innerText(), level + "%");
     assert.equal(
       await p.evaluate(
@@ -243,9 +259,31 @@ try {
   assert.equal(await background(), glassLevel);
   await p.locator("[data-val=solid]").click();
   assert.ok(await glass.isDisabled());
+  assert.equal(await p.locator(".glass-layer:visible").count(), 0);
+  assert.equal(
+    await p.locator("[data-val=solid]").getAttribute("aria-checked"),
+    "true",
+  );
   assert.equal(await p.locator("#ambient").isVisible(), false);
   await p.locator("[data-val=solid]").click();
   assert.ok(await glass.isEnabled());
+  assert.equal(await glass.inputValue(), "40");
+  assert.equal(
+    await p.locator("[data-val=solid]").getAttribute("aria-checked"),
+    "false",
+  );
+  await p.locator("[data-val=startup]").click();
+  assert.equal(
+    await p.evaluate(
+      () => window.cmds.filter((m) => m.op === "startup").length,
+    ),
+    1,
+  );
+  await p.evaluate(() => window.receive({ type: "startup", value: true }));
+  assert.equal(
+    await p.locator("[data-val=startup]").getAttribute("aria-checked"),
+    "true",
+  );
   await p.locator("#top h1").dblclick();
   assert.equal(await p.evaluate(() => window.cmds.at(-1).action), "maximize");
   await p.evaluate(() =>
@@ -288,6 +326,10 @@ try {
   await click("fan");
   assert.match(await p.locator("dialog").innerText(), /Dell G 模式/);
   await click("confirm");
+  assert.equal(
+    await p.evaluate(() => window.cmds.filter((m) => m.op === "fan").length),
+    1,
+  );
   assert.equal(
     await p.evaluate(
       () => window.cmds.filter((m) => m.op === "fan").at(-1).profile.power,
@@ -390,6 +432,13 @@ try {
   );
   await click("go:5");
   await select("theme", "light");
+  await p.evaluate(() => {
+    window.receive({ type: "material", kind: "live", blur: 40 });
+  });
+  if (process.env.LUMA_VISUAL)
+    await p.screenshot({
+      path: path.join(process.env.LUMA_VISUAL, "settings-white.png"),
+    });
   await click("go:0");
   await snap("light");
   await p.evaluate(() => {

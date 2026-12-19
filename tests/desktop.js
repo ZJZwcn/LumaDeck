@@ -7,6 +7,9 @@
       name,
       material: document.documentElement.dataset.material,
       title: $("#top h1").innerText,
+      level: cfg.glass_blur,
+      panes: $$(".glass-pane").length,
+      switches: $$(".lg-switch").length,
       reason: $("#gHint")?.textContent,
     });
     await dwell(ms);
@@ -16,10 +19,16 @@
     cfg.theme = "light";
     cfg.solid = false;
     render();
+    // Let the first visible WebView frame settle after the host resizes.
+    await dwell(800);
+    await stage("light-overview", 700);
     await go(5);
     for (const level of [0, 15, 40, 100]) {
       const slider = $("#glassBlur");
-      slider.value = level;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      ).set.call(slider, level);
       slider.dispatchEvent(new Event("input", { bubbles: true }));
       await stage("blur" + level);
     }

@@ -31,7 +31,7 @@
   --faint: #506c83;
   --accent: #006c6b;
   --a2: #23689d;
-  --line: #fff9;
+  --line: #25466440;
   --glass: linear-gradient(122deg, #ffffff80, transparent 95%), #effaff87;
   --control: #2647650c;
   --hover: #1744621a;
@@ -72,7 +72,7 @@ textarea {
   font: inherit;
   color: inherit;
 }
-button,
+button:where(:not(.lg-switch, .lg-button)),
 select,
 input:not([type="range"], [type="checkbox"]),
 textarea {
@@ -104,7 +104,7 @@ select,
 summary {
   cursor: pointer;
 }
-button {
+button:where(:not(.lg-switch, .lg-button)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -116,11 +116,11 @@ button {
     background-color 0.18s;
   white-space: nowrap;
 }
-button:hover:not(:disabled) {
+button:where(:not(.lg-switch, .lg-button)):hover:not(:disabled) {
   background-color: var(--hover);
   transform: translateY(-1px);
 }
-button:active:not(:disabled) {
+button:where(:not(.lg-switch, .lg-button)):active:not(:disabled) {
   transform: scale(0.98);
 }
 :focus-visible {
@@ -625,37 +625,7 @@ dialog {
   color: var(--ink);
   font-size: 14px;
 }
-.switch {
-  position: relative;
-  flex: none;
-  appearance: none;
-  width: 41px;
-  height: 24px;
-  border: 1px solid var(--line);
-  background: #8090a452;
-  border-radius: 99px;
-  cursor: pointer;
-  margin: 0;
-}
-.switch:after {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 3px;
-  width: 16px;
-  height: 16px;
-  background: white;
-  box-shadow: 0 1px 4px #0003;
-  border-radius: 50%;
-  transition: transform 0.18s;
-}
-.switch:checked {
-  background: #27ad9f;
-}
-.switch:checked:after {
-  transform: translateX(17px);
-}
-input[type="range"] {
+input[type="range"]:not(#glassBlur) {
   width: 100%;
   height: 18px;
   margin: 0;
@@ -1259,7 +1229,7 @@ dialog {
   --nav: linear-gradient(140deg, #ffffff7a, #d4eafe5c);
   --glass:
     linear-gradient(127deg, #ffffff40, transparent 50%, #cdfcff10), #f4faff70;
-  --line: #ffffff88;
+  --line: #25466440;
   --muted: #274357;
   --faint: #365468;
   --shadow:
@@ -1353,7 +1323,8 @@ body {
   width: 16px;
   height: 16px;
 }
-.frame-controls button:hover:not(:disabled) {
+.frame-controls
+  button:where(:not(.lg-switch, .lg-button)):hover:not(:disabled) {
   transform: none;
 }
 .frame-controls [data-act="close"]:hover:not(:disabled) {
@@ -1375,52 +1346,6 @@ body {
   font-weight: 600;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
-}
-#glassBlur {
-  width: 100%;
-  margin: 0;
-  height: 21px;
-  cursor: pointer;
-}
-@media (forced-colors: none) {
-  #glassBlur {
-    appearance: none;
-    background: transparent;
-    border-radius: 20px;
-  }
-  #glassBlur::-webkit-slider-runnable-track {
-    height: 5px;
-    border-radius: 5px;
-    background: linear-gradient(
-      90deg,
-      var(--accent) var(--level),
-      var(--hover) var(--level)
-    );
-    box-shadow:
-      inset 0 1px 1px #071d3338,
-      0 1px #ffffff2e;
-  }
-  #glassBlur::-webkit-slider-thumb {
-    appearance: none;
-    width: 20px;
-    height: 20px;
-    margin-top: -7.5px;
-    border: 1px solid #ffffffcf;
-    background: linear-gradient(155deg, #fff, #d3f4ff 72%, #a6deeb);
-    box-shadow:
-      0 2px 6px #03183559,
-      inset 0 -2px 2px #85c3d442;
-    border-radius: 50%;
-  }
-  #glassBlur:active::-webkit-slider-thumb {
-    box-shadow:
-      0 0 0 5px var(--hover),
-      0 2px 6px #03183559;
-  }
-}
-#glassBlur:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 #edges {
   position: fixed;
@@ -1488,5 +1413,198 @@ body {
   }
   #top .toolbar select {
     max-width: 90px;
+  }
+}
+/* Glisse owns the optical surface. The window compositor supplies the real desktop. */
+:root {
+  --lg-foreground: var(--ink);
+  --lg-glass: rgb(9 27 48 / 48%);
+  --lg-blur: var(--frost);
+  --lg-rim-shine: 0.58;
+  --lg-glass-depth: 0.14;
+  --lg-glass-bend: 0.42;
+  --lg-glass-dispersion: 0.32;
+  --lg-fill: #087c83;
+  --lg-on: #008881;
+  --lg-off: #6e8199;
+  --edge: #bddff561;
+  --frame: #b1d8ec87;
+  --outline: #9ad0f370;
+  --slot: #235d76a6;
+  --raised: 0 6px 16px #02122717, 0 1px 3px #020c1f1a;
+}
+:root[data-theme="light"] {
+  --lg-glass: rgb(246 251 255 / 47%);
+  --lg-rim-shine: 0.84;
+  --lg-fill: #007974;
+  --lg-off: #8093a8;
+  --frame: rgb(23 55 80 / 61%);
+  --edge: rgb(32 69 100 / 39%);
+  --outline: rgb(28 65 95 / 50%);
+  --slot: rgb(148 232 230 / 48%);
+  --raised: 0 7px 17px #28536f12, 0 2px 4px #1c425719;
+  --accent: #005e60;
+  --control: #f9fdff5e;
+}
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1000;
+  border-radius: 8px;
+  box-shadow:
+    inset 0 0 0 1px var(--frame),
+    inset 0 0 0 2px #ffffff5c;
+}
+.maximized body::after {
+  border-radius: 0;
+}
+aside {
+  border-right-color: var(--edge);
+}
+:root[data-theme="light"] #ambient {
+  background:
+    radial-gradient(ellipse at 18% 0%, #98dcf128, transparent 56%),
+    linear-gradient(127deg, #89b8db24, transparent 42%, #67b3cf18);
+}
+:is(.card, .hero, .profile, .frame-controls, .toolbar, #selection):has(
+  > .glass-layer
+) {
+  isolation: isolate;
+  background: none;
+  backdrop-filter: none;
+  box-shadow: var(--raised);
+  border: 1px solid var(--edge);
+}
+#top :is(.toolbar, .frame-controls) {
+  position: relative;
+  padding: 4px;
+  border-radius: 17px;
+  box-shadow: 0 2px 7px #162f4612;
+  background: none;
+}
+#top .frame-controls::before {
+  display: none;
+}
+#top .toolbar .meta {
+  padding-left: 7px;
+}
+.profile {
+  position: relative;
+}
+#selection:has(.glass-layer),
+.profile.chosen:has(.glass-layer) {
+  --lg-glass: var(--slot);
+  border-color: color-mix(in srgb, var(--accent) 67%, transparent);
+  box-shadow: 0 3px 10px #006f7c1c;
+}
+.glass-layer {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.glass-pane {
+  position: absolute;
+  inset: 0;
+}
+.glass-layer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 1px 1px 1px #ffffff8a,
+    inset -1px -1px 1px #acc7df45;
+}
+.hero .glass-layer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(ellipse at 80% 20%, #439edd51, transparent 63%);
+}
+.action-host,
+.action-glyph,
+.toggle-host {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.action-host {
+  max-width: 100%;
+}
+.action-glyph {
+  color: inherit;
+}
+#blurHost {
+  width: 100%;
+  min-width: 0;
+}
+[data-theme="light"]
+  :is(
+    select,
+    input:not([type="range"], [type="checkbox"]),
+    textarea,
+    button:not(
+      .plain,
+      .nav,
+      .key,
+      .lg-switch,
+      .lg-button,
+      .profile,
+      .metric,
+      .chosen,
+      .primary
+    )
+  ) {
+  border-color: var(--outline);
+}
+[data-theme="light"] :is(.segment .active, .chosen) {
+  color: #004e58;
+  border-color: #007878;
+}
+[data-theme="light"] :is(.card, .hero, dialog) {
+  border-color: var(--edge);
+}
+[data-theme="light"] .metric .label svg {
+  color: color-mix(in srgb, var(--key) 54%, #102d46);
+}
+[data-theme="light"] .line + .line {
+  border-top-color: #27476036;
+}
+[data-theme="light"] .switch,
+.toggle-host {
+  cursor: pointer;
+}
+[data-theme="light"] .notice.info {
+  border-color: #38749e69;
+}
+.solid
+  :is(
+    .card,
+    .profile,
+    .hero,
+    #selection,
+    #top .frame-controls,
+    #top .toolbar
+  ):has(.glass-layer) {
+  background: var(--solid);
+}
+.solid .glass-layer {
+  display: none;
+}
+.solid #selection:has(.glass-layer),
+.solid .profile.chosen:has(.glass-layer) {
+  background: color-mix(in srgb, var(--solid), var(--accent) 17%);
+}
+@media (forced-colors: active) {
+  body::after {
+    border: 1px solid CanvasText;
+  }
+  #selection:has(.glass-layer) {
+    border: 2px solid Highlight;
   }
 }

@@ -514,12 +514,9 @@ function updateGlass() {
   const value = cfg.glass_blur ?? DEFAULT_BLUR;
   root.classList.toggle("solid", solid);
   root.style.setProperty("--frost", `${value * 0.12}px`);
-  const slider = $("#glassBlur");
-  if (slider) {
-    slider.disabled = solid;
-    slider.value = value;
-    slider.style.setProperty("--level", value + "%");
-    slider.setAttribute("aria-valuetext", value + "%");
+  root.dataset.glisseRefraction = solid ? "off" : "on";
+  if ($("#blurHost")) {
+    liquid.draw(value, solid);
     $("#blurValue").textContent = value + "%";
     $('[data-act="resetBlur"]').disabled = solid || value === DEFAULT_BLUR;
     $("#blurHint").textContent = reducedGlass.matches
@@ -542,7 +539,7 @@ function updateGlass() {
 }
 function glassSettings() {
   return `<div class="line glass-setting"><div class="between"><label for="glassBlur"><strong>背景模糊程度</strong></label><div class="row"><output id="blurValue" for="glassBlur"></output>${btn("resetBlur", "恢复默认", "", "plain text")}</div></div>
-  <input type="range" min="0" max="100" step="1" id="glassBlur" data-val="glass_blur" aria-describedby="blurHint">
+  <div id="blurHost"></div>
   <div class="between"><small>清晰</small><small id="blurHint"></small><small>柔和</small></div></div>`;
 }
 function frameButton(act, label, glyph) {
@@ -595,6 +592,16 @@ function render() {
     settings,
     guide,
   ][page]();
+  liquid.mount({
+    change,
+    level: cfg.glass_blur ?? DEFAULT_BLUR,
+    disabled: cfg.solid || reducedGlass.matches,
+    setLevel(value) {
+      cfg.glass_blur = value;
+      changed();
+      updateGlass();
+    },
+  });
   if (page === 5) updateGlass();
   update();
 }
@@ -1001,7 +1008,7 @@ function settings() {
   return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}${info.devices.map((d) => line(d.name || "灯光设备", `<span class="pill">${layouts.filter((l) => l.device === d.id).length} 组布局</span>`, `VID ${(d.id >>> 16).toString(16).toUpperCase()} · PID ${(d.id & 65535).toString(16).toUpperCase()} · API ${d.api}`)).join("") || "<p>没有检测到兼容的灯光设备。</p>"}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
 }
 function guide() {
-  return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.2</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
+  return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.3</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
     [
       "我可以只看数据吗？",
       "可以。启动时只读取数据，无需先退出旧版程序。开始控制前，请从托盘退出旧版灯光和风扇工具。",
@@ -1082,11 +1089,6 @@ function change(el) {
     ["interval", "dim_idle", "l.hardware", "p.shortcut"].includes(k)
   )
     v = Number(v);
-  if (k === "glass_blur") {
-    cfg.glass_blur = v;
-    changed();
-    return updateGlass();
-  }
   const p = profile();
   if (k === "mapDevice" || k === "ledId" || k === "ledName") return;
   if (k.startsWith("map.")) {
@@ -1550,6 +1552,7 @@ window.receive = (m) => {
           send("smoke", {
             title: $("#top h1")?.textContent,
             material: document.documentElement.dataset.material,
+            panes: $$(".glass-pane.lg-glass").length,
             dellG: info.dellG,
             gProfile: cfg.profiles.find((p) => p.power === 171)?.name,
             controls: $$(".frame-button").length,
@@ -1702,9 +1705,6 @@ let mappingOpen = false;
 
 window.addEventListener("resize", () => {
   if (cfg) updateGlass();
-});
-matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => {
-  if (cfg?.theme === "system") applyTheme();
 });
 reducedGlass.addEventListener("change", () => {
   if (cfg) updateGlass();

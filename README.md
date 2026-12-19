@@ -2,20 +2,24 @@
 
 把 Alien Tools 的灯光、风扇和监测放进一个中文 Windows 窗口。启动时只读，先看负载、编辑方案，需要时再应用。
 
-**[下载 Windows x64 预览版](https://github.com/ZJZwcn/LumaDeck/releases/tag/v0.1.2)** · [功能与验证范围](docs/coverage.md) · [上游 Alien Tools](https://github.com/T-Troll/alien-tools)
+**[下载 Windows x64 预览版](https://github.com/ZJZwcn/LumaDeck/releases/tag/v0.1.3)** · [功能与验证范围](docs/coverage.md) · [上游 Alien Tools](https://github.com/T-Troll/alien-tools)
 
 ![深海主题：概览和负载趋势，使用模拟设备](docs/overview.png)
 
-> 0.1.2 是独立预览版。硬件页面截图为实际界面配合模拟设备数据，不代表某台电脑的实测温度、转速或性能。硬件兼容性取决于具体的 HID 接口、固件和权限。
+> 0.1.3 是独立预览版。硬件页面截图为实际界面配合模拟设备数据，不代表某台电脑的实测温度、转速或性能。硬件兼容性取决于具体的 HID 接口、固件和权限。
 
 ## 第一次打开
 
-1. 下载并解压 `LumaDeck-0.1.2-windows-x64.zip`，双击 `LumaDeck.exe`。需要 Windows 10/11 x64 、Microsoft Edge WebView2 运行时及 Microsoft Visual C++ 2015–2022 或更新版 x64 运行库。无需安装原版工具。
+1. 下载并解压 `LumaDeck-0.1.3-windows-x64.zip`，双击 `LumaDeck.exe`。需要 Windows 10/11 x64 、Microsoft Edge WebView2 运行时及 Microsoft Visual C++ 2015–2022 或更新版 x64 运行库。无需安装原版工具。
 2. 在「概览」看 CPU、显卡、内存、磁盘、电量。`—` 表示没有读数。在「实时监测」里可重命名、隐藏、设置托盘数字图标和阈值，或导出当前读数。
 3. 从「场景方案」复制日常方案，起一个名字。所有页面编辑的是右上角选中的那一份。**保存**只保存方案和偏好，**应用**才向硬件发送指令。开机启动和 Windows 睿频策略是单独的设置。
 4. 要接管灯光或散热，请先退出原版控制程序。需要固件权限时，完全退出澄控，再右键选择「以管理员身份运行」。如果固件未报告功能，相应操作将不可用。
 
-## 窗口与背景（0.1.2）
+## 窗口与背景（0.1.3）
+
+新版使用 [Glisse](https://github.com/0kzh/glisse) 绘制面板、侧栏选中块、工具栏玻璃层、主按钮、开关和模糊滑块。浅色「晴空」主题用蓝灰外沿配合内侧高光，即使背后是白色文档，也能看清窗口和卡片的边界。
+
+![同一白底窗口下，左为 0.1.2，右为 0.1.3](docs/white-glass.png)
 
 拖动页标题、顶部空白或左上角标志来移动窗口，双击可最大化和还原。右上角依次为最小化、最大化/还原和关闭。想收到托盘时，在「偏好设置」底部选择「隐藏到托盘」，或打开「关闭窗口时保留托盘」并保存。
 
@@ -59,10 +63,12 @@ cargo test --locked --release
 cargo clippy --locked --release --all-targets -- -D warnings
 ```
 
-界面和图标已内嵌，常规构建不需要 Node.js。要运行界面测试，另需 Node.js、Chrome：
+界面和图标已内嵌，常规构建不需要 Node.js。若要修改 `ui/material.jsx` 或运行界面测试，另需 Node.js 和 Chrome。下面先重新生成本地 `ui/material.js` 和许可清单，再构建内嵌这些资源的程序并测试：
 
 ```powershell
 npm ci --ignore-scripts
+npm run build:ui
+cargo build --locked --release
 npm test
 ```
 
@@ -72,6 +78,4 @@ npm test
 
 澄控是独立项目，不代表 Dell 或 Alienware。原作者 **T-Troll（Rik Lain）** 和 [Alien Tools 贡献者](https://github.com/T-Troll/alien-tools) 提供了硬件 SDK 与设备映射。基线为 [10.2.1 / 972ae7f](https://github.com/T-Troll/alien-tools/tree/972ae7ffb9307673b97a6a19d07111ed8827fa19)。Rust 负责控制策略、状态、方案、监测与桌面宿主；C++ SDK 与 Win32 桥接静态编入程序；界面使用本地 HTML、CSS、JavaScript。窗口后方画面由 Windows 合成，WebView2 绘制控件与高光。
 
-[MIT](LICENSE) · [上游许可](vendor/LICENSE) · [Phosphor 图标许可](vendor/Phosphor-LICENSE) · [更多致谢](docs/coverage.md)
-
-
+[MIT](LICENSE) · [上游许可](vendor/LICENSE) · [Phosphor 图标许可](vendor/Phosphor-LICENSE) · [Glisse 和 React 许可](vendor/Glass-LICENSE.txt) · [更多致谢](docs/coverage.md)

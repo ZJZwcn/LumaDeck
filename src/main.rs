@@ -58,6 +58,10 @@ fn html() -> String {
             &format!("<script>{}</script>", include_str!("../ui/icons.js")),
         )
         .replace(
+            "<script src=\"material.js\"></script>",
+            &format!("<script>{}</script>", include_str!("../ui/material.js")),
+        )
+        .replace(
             "<script src=\"app.js\"></script>",
             &format!("<script>{js}</script>"),
         )
@@ -67,6 +71,8 @@ fn inline_assets() {
     let doc = html();
     assert!(doc.contains("<style>"));
     assert!(!doc.contains("src=\"app.js"));
+    assert!(!doc.contains("src=\"material.js"));
+    assert_eq!(doc.matches("</script>").count(), 3);
     assert!(!doc.contains("../assets/"));
     assert!(doc.contains("data:image/webp;base64,"));
     assert!(doc.contains("<script>const icons="));
