@@ -1,0 +1,1405 @@
+"use strict";
+const $ = (s) => document.querySelector(s),
+  $$ = (s) => [...document.querySelectorAll(s)],
+  esc = (x) =>
+    String(x ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    );
+const icon = (n) => icons[n] || "",
+  btn = (act, label, ic = "", cls = "", disabled = false) =>
+    `<button type="button" data-act="${act}" class="${cls}" ${disabled ? "disabled" : ""} title="${esc(label)}">${icon(ic)}${label ? `<span>${esc(label)}</span>` : ""}</button>`,
+  opt = (data, v) =>
+    Object.entries(data)
+      .map(
+        ([id, name]) =>
+          `<option value="${esc(id)}" ${String(v) === id ? "selected" : ""}>${esc(name)}</option>`,
+      )
+      .join(""),
+  sel = (id, data, v) =>
+    `<select data-val="${id}" aria-label="${esc(id)}">${opt(data, v)}</select>`,
+  field = (title, el) => `<label class="field">${esc(title)}${el}</label>`,
+  input = (id, v, type = "text", more = "") =>
+    `<input data-val="${id}" type="${type}" value="${esc(v)}" ${more}>`,
+  sw = (id, v) =>
+    `<input class="switch" data-val="${id}" type="checkbox" ${v ? "checked" : ""}>`,
+  line = (label, el, help = "") =>
+    `<label class="line"><span><strong>${esc(label)}</strong>${help ? `<span class="sub">${esc(help)}</span>` : ""}</span>${el}</label>`,
+  notice = (txt, warn = false) =>
+    `<div class="notice ${warn ? "" : "info"}">${icon(warn ? "warning-circle" : "info")}<span>${esc(txt)}</span></div>`,
+  title = (t, side = "") =>
+    `<div class="title"><h2>${esc(t)}</h2>${side}</div>`,
+  slide = (id, v, max = 100) =>
+    `<div class="row"><div class="grow">${input(id, v, "range", `min="0" max="${max}"`)}</div><output>${v}${max === 100 ? "%" : ""}</output></div>`;
+const pages = [
+  ["概览", "squares-four"],
+  ["键盘与灯光", "keyboard"],
+  ["散热与性能", "wind"],
+  ["实时监测", "pulse"],
+  ["场景方案", "stack"],
+  ["偏好设置", "gear-six"],
+  ["使用指南", "question"],
+];
+const fx = {
+  static: "常亮",
+  morph: "双色渐变",
+  breath: "呼吸",
+  pulse: "脉冲",
+  spectrum: "光谱循环",
+  wave: "彩虹波浪",
+  grid: "斜向流光",
+  radial: "涟漪",
+  stars: "星光",
+  key: "按键响应",
+  screen: "屏幕取色",
+  audio: "音乐律动",
+  sensor: "随负载变色",
+  alert: "超限闪烁",
+  off: "熄灭",
+};
+const hints = {
+  screen: "应用后，从主屏幕分区取色，仅在本机计算。",
+  audio: "跟随默认播放设备的音量，不使用麦克风。",
+  key: "应用后，仅判断映射按键是否按下，不记录输入。",
+  sensor: "数值从下限升到上限时，颜色从左向右过渡。",
+  alert: "达到上限后，在两种颜色之间闪烁。",
+  wave: "彩虹沿键盘从左向右移动。",
+  static: "使用第一种颜色。可选中部分按键单独上色。",
+};
+const presetColors = [
+  "#49e4cf",
+  "#62b6ff",
+  "#9984ff",
+  "#ff85ad",
+  "#ffae62",
+  "#eceffd",
+];
+const basic = {
+  cpu: ["处理器负载", "cpu", "%", "#69e8db"],
+  gpu: ["显卡负载", "graphics-card", "%", "#73baff"],
+  ram: ["内存占用", "memory", "%", "#c2a2ff"],
+  disk: ["磁盘活动", "hard-drive", "%", "#ffbf85"],
+  battery: ["电池电量", "battery-full", "%", "#6cdb9e"],
+};
+let info,
+  layouts = [],
+  cfg,
+  live = { values: {} },
+  range = {},
+  historyData = {},
+  state = {},
+  page = 0,
+  dirty = false,
+  zone = 0,
+  fan = 0,
+  temperature = "",
+  sensor = "cpu",
+  hidden = false,
+  point = 1,
+  toastId,
+  confirmAction,
+  afterSave,
+  showKeys = true,
+  editing = false,
+  layoutPreview,
+  curvesDraft = {},
+  lastSample = 0;
+const send = (op, extra = {}) =>
+  window.ipc?.postMessage(JSON.stringify({ op, ...extra }));
+const profile = () => cfg.profiles[cfg.active],
+  light = () => profile().light,
+  group = () => light().zones[zone],
+  layout = () => light()?.custom || layouts[light()?.layout] || layoutPreview;
+const defaultZone = () => ({
+  ids: [],
+  effect: "wave",
+  a: "#5ff3cf",
+  b: "#709bff",
+  speed: 37,
+  sensor: "cpu",
+  low: 15,
+  high: 85,
+});
+const newLight = (i) => ({
+  device: layouts[i].device,
+  layout: i,
+  brightness: 75,
+  zones: [defaultZone()],
+  gamma: false,
+  dim: 18,
+  indicators: false,
+  white: [255, 255, 255],
+  hardware: -1,
+});
+const newProfile = (name, i) => ({
+  name,
+  light: i >= 0 ? newLight(i) : null,
+  curves: [],
+  power: null,
+  apps: "",
+  source: "any",
+  priority: false,
+  foreground: true,
+  shortcut: 0,
+});
+function defaults() {
+  let i = layouts.findIndex(
+    (l) =>
+      info.devices.some((d) => d.id === l.device) &&
+      info.model
+        .toLowerCase()
+        .includes(l.model.replace(/^dell[- ]/i, "").toLowerCase()),
+  );
+  if (i < 0) {
+    const matches = layouts
+      .map((l, i) => (info.devices.some((d) => d.id === l.device) ? i : -1))
+      .filter((i) => i >= 0);
+    if (matches.length === 1) i = matches[0];
+  }
+  const p = ["日常", "专注", "游戏"].map((name, n) => {
+    const x = newProfile(name, i);
+    if (x.light && n) {
+      x.light.zones[0].effect = n === 1 ? "static" : "grid";
+      x.light.zones[0].a = n === 1 ? "#9bdbff" : "#fa72ae";
+      x.light.brightness = n === 1 ? 36 : 88;
+    }
+    x.shortcut = n;
+    return x;
+  });
+  return {
+    profiles: p,
+    active: 0,
+    prefs: {},
+    theme: "dark",
+    interval: 1500,
+    solid: false,
+    minimize: false,
+    start_hidden: false,
+    disks: false,
+    pause_dc: true,
+    dim_dc: true,
+    off_dc: false,
+    pause_fx_dc: true,
+    dim_idle: 0,
+    hotkeys: false,
+    mode_names: {},
+    max_boost: [],
+    numblink: false,
+    auto_update: false,
+  };
+}
+function pref(id) {
+  return (cfg.prefs[id] ??= {
+    alias: "",
+    hidden: false,
+    alarm: false,
+    below: false,
+    threshold: id.startsWith("rpm:") ? 4500 : 90,
+    tray: false,
+    color: "#73e7df",
+    invert: false,
+  });
+}
+function metric(id) {
+  const [type, index] = id.split(":");
+  const more = {
+    thermal: "系统温区",
+    charge: "电池充电功率",
+    discharge: "电池放电功率",
+    esif: "平台温度",
+    watts: "平台功耗",
+  };
+  if (more[type]) {
+    const temp = ["thermal", "esif"].includes(type);
+    return [
+      more[type] + " " + (+index + 1),
+      temp ? "thermometer" : "lightning",
+      temp ? "°C" : "W",
+      "#ffbc86",
+    ];
+  }
+  if (basic[id]) return basic[id];
+  let [k, i] = id.split(":");
+  if (k === "temp") {
+    let s = info.sensors.find((x) => x.id === id);
+    return [
+      (s?.name || "温度")
+        .replace(/CPU Internal|CPU Sensor|CPU thermistor/i, "处理器")
+        .replace(/GPU Internal|GPU Sensor|GPU thermistor/i, "显卡")
+        .replace(/sensor/gi, "传感器")
+        .replace(/Motherboard/i, "主板"),
+      "thermometer",
+      "°C",
+      "#ffb576",
+    ];
+  }
+  return [
+    `风扇 ${+i + 1} ${{ rpm: "转速", percent: "转速占比", boost: "增压" }[k] || ""}`,
+    "fan",
+    k === "rpm" ? "RPM" : k === "percent" ? "%" : "",
+    "#73e7df",
+  ];
+}
+const sensorName = (id) => cfg.prefs[id]?.alias || metric(id)[0];
+const ids = () => [
+  ...Object.keys(live.values).filter((id) =>
+    /^(thermal|charge|discharge|esif|watts):/.test(id),
+  ),
+  ...Object.keys(basic),
+  ...info.sensors.map((s) => s.id),
+  ...Array.from({ length: info.fans }, (_, i) => [
+    `rpm:${i}`,
+    `percent:${i}`,
+    `boost:${i}`,
+  ]).flat(),
+];
+const names = (arr) =>
+  Object.fromEntries(arr.map((id) => [id, sensorName(id)]));
+const mode = (n) =>
+  n === null
+    ? "保持原模式"
+    : n === 0
+      ? "手动曲线"
+      : n === 171
+        ? "G 模式"
+        : cfg.mode_names[n] ||
+          `固件模式 ${info.modes.indexOf(n) + 1} · 0x${n.toString(16).toUpperCase()}`;
+function modeOptions() {
+  return Object.fromEntries(
+    [...info.modes, ...(info.gmode ? [171] : [])].map((n) => [n, mode(n)]),
+  );
+}
+function pretty(id) {
+  const n = live.values[id];
+  return n == null ? "—" : Math.round(n);
+}
+function toast(t, bad = false) {
+  const el = $("#toast");
+  el.textContent = t;
+  el.className = "on" + (bad ? " warm" : "");
+  clearTimeout(toastId);
+  toastId = setTimeout(() => (el.className = ""), bad ? 7500 : 3300);
+}
+function modal(heading, text, action, yes = "确认应用") {
+  confirmAction = action;
+  const d = $("#dialog");
+  d.innerHTML = `<div class="stack">${title(heading)}<p>${esc(text)}</p><div class="actions">${btn("cancel", "取消")}${btn("confirm", yes, "check", "primary")}</div></div>`;
+  d.showModal();
+}
+function changed() {
+  dirty = true;
+  const b = $('[data-act="save"] span');
+  if (b) b.textContent = "保存更改";
+}
+function go(n) {
+  page = n;
+  render();
+  $("main").scrollTop = 0;
+}
+function applyTheme() {
+  document.documentElement.dataset.theme =
+    cfg.theme === "system"
+      ? matchMedia("(prefers-color-scheme:light)").matches
+        ? "light"
+        : "dark"
+      : cfg.theme;
+  document.documentElement.classList.toggle("solid", cfg.solid);
+}
+function active() {
+  return state.light || state.power || state.auto;
+}
+function status() {
+  const el = $("#status");
+  if (!el) return;
+  el.innerHTML = `<div class="row"><i class="dot ${state.paused ? "stopped" : ""}"></i>${state.paused ? "采样已暂停" : active() ? "控制中" : "只读监测"}</div><small>${state.auto ? "自动匹配方案" : state.manual ? "风扇曲线生效中" : state.light ? "灯效已发送" : state.power ? "电源模式已接管" : info.admin ? "管理员权限" : "普通用户权限"}</small>${active() ? btn("stop", "停止控制", "stop", "mini") : ""}`;
+}
+function render() {
+  if (!cfg) return;
+  applyTheme();
+  const nav = (p, i) =>
+    btn("go:" + i, p[0], p[1], "nav" + (page === i ? " active" : ""));
+  $("#sidebar").innerHTML =
+    `<div class="brand"><img src="../assets/mark.png" alt=""><div><b>澄控</b><small>LumaDeck</small></div></div><nav>${pages.slice(0, 5).map(nav).join("")}</nav><div class="foot"><nav>${nav(pages[5], 5)}${nav(pages[6], 6)}</nav><div class="status" id="status"></div></div>`;
+  $("#top").innerHTML =
+    `<h1>${pages[page][0]}</h1><div class="row"><span class="meta optional">${icon("stack")}编辑方案</span>${sel(
+      "active",
+      cfg.profiles.map((p) => p.name),
+      cfg.active,
+    )}${btn("save", dirty ? "保存更改" : "保存方案", "floppy-disk", "optional")}${btn("hide", "", "minus", "circle")}</div>`;
+  $('[data-act="hide"]').title = "隐藏到系统托盘";
+  $('[data-act="hide"]').setAttribute("aria-label", "隐藏到系统托盘");
+  status();
+  $("#page").innerHTML = [
+    overview,
+    lighting,
+    cooling,
+    monitor,
+    profiles,
+    settings,
+    guide,
+  ][page]();
+  update();
+}
+function chart(canvas, data, color, zero = 100) {
+  if (!canvas) return;
+  const w = canvas.clientWidth,
+    h = canvas.clientHeight;
+  if (!w || !h) return;
+  const d = devicePixelRatio;
+  canvas.width = w * d;
+  canvas.height = h * d;
+  let ctx = canvas.getContext("2d");
+  ctx.scale(d, d);
+  if (!data?.length) return;
+  const max = Math.max(zero, ...data),
+    x = (i) => (i * w) / Math.max(1, data.length - 1),
+    y = (n) => h - 5 - (n / max) * (h - 12);
+  ctx.beginPath();
+  ctx.moveTo(0, y(data[0]));
+  for (let i = 1; i < data.length; i++) {
+    let mid = (x(i - 1) + x(i)) / 2;
+    ctx.bezierCurveTo(mid, y(data[i - 1]), mid, y(data[i]), x(i), y(data[i]));
+  }
+  if (data.length === 1) ctx.lineTo(w, y(data[0]));
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  let fill = ctx.createLinearGradient(0, 0, 0, h);
+  fill.addColorStop(0, color + "70");
+  fill.addColorStop(1, color + "03");
+  ctx.lineTo(w, h);
+  ctx.lineTo(0, h);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+function overview() {
+  const m = ["cpu", "gpu", "ram", "disk"];
+  return `<div class="stack home"><section class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">${icon("laptop")}<span id="powerLine"></span></div><h2>${esc(info.model || "本机设备")}</h2><p>${esc(info.cpu)}<span id="capacity"></span></p><div class="actions">${btn("apply", "应用当前方案", "play", "primary")}${btn("go:4", "管理方案", "stack")}</div></div></section>
+<div class="metric-grid">${m
+    .map((id) => {
+      const [name, ic, , color] = metric(id);
+      return `<button class="card metric" data-act="metric:${id}" style="--key:${color}"><span class="label">${icon(ic)}${esc(sensorName(id))}</span><b><span data-read="${id}">—</span><i>%</i></b><canvas data-chart="${id}"></canvas></button>`;
+    })
+    .join("")}</div>
+<div class="split"><div class="card">${title("键盘与灯光", btn("go:1", "调整灯效", "caret-right", "text plain"))}${keyboard(true)}<div class="bottom between"><div class="meta">${icon("palette")}${light() ? fx[light().zones[0].effect] + " · 方案预览" : "布局示意 · 未匹配设备"}</div>${light() ? `<div class="meta">${icon("sun")}${light().brightness}%</div>` : ""}</div></div>
+<div class="card">${title("散热与性能", btn("go:2", "查看详情", "caret-right", "text plain"))}<div id="fanbrief"></div><div class="bottom meta" id="powerbrief"></div></div></div></div>`;
+}
+function keyboard(compact = false) {
+  const l = layout();
+  if (!l) return "<p>未找到布局</p>";
+  const extra = l.keys.filter((k) => k.pos >= 1024);
+  const cols = Math.min(32, l.width);
+  const keys = l.keys.filter((k) => k.pos < 1024);
+  let items = keys.length ? keys : l.keys;
+  const draw = (k, i) =>
+    `<button type="button" title="${esc(k.name)} · ${k.id}" data-led="${k.id}" data-act="key:${k.id}" class="key" style="${keys.length && k.pos < 1024 ? `grid-column:${(k.pos % cols) + 1};grid-row:${Math.floor(k.pos / cols) + 1};` : ""}" ${compact || !light() || k.flags & 1 ? "disabled" : ""}>${compact ? "" : esc(k.name.slice(0, 6))}</button>`;
+  return `<div class="keyboard ${compact ? "compact" : ""}" style="--cols:${cols}">${items.map(draw).join("")}</div>${!compact && keys.length && extra.length ? `<details><summary>其他灯位 · ${extra.length}</summary><div class="keyboard" style="--cols:12">${extra.map(draw).join("")}</div></details>` : ""}`;
+}
+function paintKeys() {
+  const l = light();
+  const current = l?.zones[zone];
+  const cells = $$("[data-led]");
+  const isHome = page === 0;
+  for (const [i, cell] of cells.entries()) {
+    const id = +cell.dataset.led;
+    const z = l?.zones.findLast((z) => !z.ids.length || z.ids.includes(id));
+    let color = "#52718f";
+    if (z) {
+      const f = z.effect;
+      const h = i / Math.max(1, cells.length);
+      const t = (performance.now() / 1000) * (0.07 + z.speed / 80);
+      let mix = 0.5 - 0.5 * Math.cos(2 * Math.PI * t);
+      if (f === "wave" || f === "spectrum")
+        color = `hsl(${(f === "wave" ? (id % 16) * 15 + 155 : 175) + t * 90} 95% 65%)`;
+      else if (f === "static") color = z.a;
+      else if (f === "off") color = "#101c28";
+      else {
+        if (f === "sensor")
+          mix = Math.max(
+            0,
+            Math.min(
+              1,
+              ((live.values[z.sensor] ?? z.low) - z.low) / (z.high - z.low),
+            ),
+          );
+        if (f === "grid" || f === "radial" || f === "stars")
+          mix = (1 + Math.cos((h * 8 - t) * Math.PI * 2)) / 2;
+        if (f === "pulse") mix = +(mix > 0.5);
+        color = `color-mix(in srgb,${z.a} ${Math.round(100 - mix * 100)}%,${["pulse", "breath"].includes(f) ? "#000" : z.b})`;
+      }
+    }
+    cell.style.setProperty("--c", color);
+    cell.classList.toggle("selected", !isHome && !!current?.ids.includes(id));
+    cell.classList.toggle("unset", !z);
+    if (isHome) cell.style.opacity = ".95";
+    if (!isHome) cell.style.fontSize = showKeys ? "" : "0";
+  }
+}
+function conflict(fans) {
+  let a = live[fans ? "conflicts" : "rgbConflicts"] || [];
+  if (a.length)
+    return notice(
+      "应用前请先退出 " + a.join("、") + "，避免同时控制。可以继续编辑和保存。",
+      true,
+    );
+  return "";
+}
+function lighting() {
+  const l = light(),
+    z = l ? group() : null;
+  const available = Object.fromEntries(
+    layouts
+      .map((m, i) => [i, `${m.model} · ${m.name}`])
+      .filter(([i]) => info.devices.some((d) => d.id === layouts[i].device)),
+  );
+  const dev = info.devices.find((d) => d.id === l?.device);
+  if (l?.custom) available[9999] = l.custom.name + " · 手动映射";
+  return `<div class="stack"><div class="card stack">${title("灯位预览", `<div class="row">${btn("labels", showKeys ? "隐藏键名" : "显示键名", "eye", "mini")}${btn("go:5", "设备管理", "gear-six", "mini")}</div>`)}
+<div class="between"><span class="meta">${icon("keyboard")}${esc(dev ? deviceName(dev) : "等待匹配键盘")}</span>${sel("layout", { "-1": "选择已连接设备的布局", ...available }, l?.layout ?? -1)}</div>${keyboard()}${!dev ? notice(info.devices.length ? "请选择对应机型的布局。若找不到正确型号，可展开下方手动匹配灯位。" : "未发现支持的灯光设备。当前只显示布局示意。", true) : `<div class="between"><p>点击按键来选择灯位。多个灯区重叠时，后面的灯区优先。</p>${btn("clearKeys", "全部灯位", "keyboard", "mini")}</div>`}</div>${mapEditor()}
+${
+  l
+    ? `<div class="duo"><div class="card stack">${title("灯区与效果", `<div class="row">${btn("addZone", "新增灯区", "plus", "mini", l.zones.length >= 64)}${btn("removeZone", "移除", "minus", "mini", l.zones.length < 2)}</div>`)}
+<div class="fields">${field(
+        "编辑灯区",
+        sel(
+          "zone",
+          l.zones.map(
+            (z, i) =>
+              `灯区 ${i + 1} · ${z.ids.length ? z.ids.length + " 键" : "全部"}`,
+          ),
+          zone,
+        ),
+      )}${field("灯光效果", sel("z.effect", fx, z.effect))}</div>
+<div class="row">${presetColors.map((c) => `<button class="swatch" data-act="color:${c}" title="${c}" style="background:${c}"></button>`).join("")}</div><div class="fields">${field("起始色", input("z.a", z.a, "color"))}${field("结束色", input("z.b", z.b, "color"))}</div>
+${["sensor", "alert"].includes(z.effect) ? field("关联传感器", sel("z.sensor", names(ids()), z.sensor)) + `<div class="fields">${field("下限", input("z.low", z.low, "number"))}${field("上限", input("z.high", z.high, "number"))}</div>` : ""}<p>${hints[z.effect] || "动态效果需要澄控在后台运行。"}</p></div>
+<div class="card stack">${title("亮度与节奏")}${field("灯光亮度", slide("l.brightness", l.brightness))}${field("变化速度", slide("z.speed", z.speed))}${field("调暗时的亮度上限", slide("l.dim", l.dim))}
+${line("色彩校正", sw("l.gamma", l.gamma), "让颜色过渡更接近人眼感受")}${line("包含指示灯", sw("l.indicators", l.indicators), "始终保留电源键")}
+<details><summary>白平衡与设备特效</summary><div class="stack">${["红", "绿", "蓝"].map((t, i) => field(t, slide("white." + i, l.white[i], 255))).join("")}${[5, 8].includes(dev?.api) ? field("设备内置特效 · 覆盖软件灯效", sel("l.hardware", { "-1": "使用软件灯效", 0: "关闭设备特效", 1: "设备效果 1", 2: "设备效果 2", 3: "设备效果 3", 4: "设备效果 4", 5: "设备效果 5", 6: "设备效果 6" }, l.hardware)) : "<p>这个设备没有报告内置特效接口。</p>"}</div></details></div></div>`
+    : ""
+}<div id="blocker">${conflict(false)}</div><div class="actions">${btn("save", "保存方案", "floppy-disk")}${btn("lights", "应用灯光", "lightbulb", "primary", !dev)}</div></div>`;
+}
+const newPoints = () => [
+  [0, 0],
+  [40, 15],
+  [60, 40],
+  [75, 68],
+  [90, 100],
+  [100, 100],
+];
+function selectedCurve() {
+  return profile().curves.find(
+    (c) => c.sensor === temperature && c.fan === fan,
+  );
+}
+function curve() {
+  return (
+    selectedCurve()?.points ||
+    (curvesDraft[`${cfg.active}:${fan}:${temperature}`] ??= newPoints())
+  );
+}
+function editCurve() {
+  if (!temperature) return;
+  const p = profile();
+  if (!selectedCurve())
+    p.curves.push({
+      sensor: temperature,
+      fan,
+      points: structuredClone(curve()),
+    });
+  p.power = 0;
+  changed();
+}
+function fansHTML() {
+  return info.fans
+    ? Array.from(
+        { length: info.fans },
+        (_, i) =>
+          `<div class="line"><div class="fanbadge">${icon("fan")}</div><div class="grow"><span>风扇 ${i + 1}</span><div class="bar"><div style="width:${Math.min(100, live.values["percent:" + i] || 0)}%"></div></div></div><div class="reading">${pretty("rpm:" + i)}<small>RPM</small></div></div>`,
+      ).join("")
+    : `<div class="row"><div class="fanbadge">${icon("fan")}</div><div class="grow"><h3>${info.admin ? "暂未读到风扇" : "尚未获得风扇权限"}</h3><p>${info.admin ? "请检查固件是否支持。" : "以管理员身份启动后查看转速。"}</p></div></div>`;
+}
+function cooling() {
+  const p = profile(),
+    has = info.fans && info.sensors.length && info.modes.includes(0);
+  if (!temperature) temperature = info.sensors[0]?.id || "";
+  const c = curve();
+  point = Math.max(0, Math.min(c.length - 1, point));
+  const boost = [
+    "关闭睿频",
+    "允许睿频",
+    "积极提升",
+    "优先能效",
+    "兼顾能效与性能",
+    "积极提升（保底）",
+    "能效提升（保底）",
+  ];
+  return `<div class="stack">${!info.firmware ? notice(info.admin ? "固件未返回兼容接口，仍可调整 Windows 睿频策略。" : "读取温度、转速和固件档位需要管理员权限。请先退出澄控，右键程序选择“以管理员身份运行”。", true) : ""}
+<div class="split"><div class="card stack">${title("电源模式", `<span class="meta" id="modeNow"></span>`)}${field("随方案使用的模式", sel("power", { none: "保持原模式", ...modeOptions() }, p.power ?? "none"))}${p.power > 0 && p.power !== 171 ? field("为这个模式起个名字", input("modeName", cfg.mode_names[p.power] || "", "text", 'maxlength="24" placeholder="例如：均衡"')) : ""}<p>${p.power === 0 ? "风扇在固件基础转速之上增压，不能直接设定转速。每个风扇至少需要一条曲线。" : p.power === 171 ? "G 模式会提高功耗和风扇噪声，适合短时高负载。" : "不同机型的档位定义不同，选择固件模式会交给电脑自动调节风扇。"}</p><div class="actions">${btn("stop", "恢复原模式", "arrow-counter-clockwise", "", !state.power)}${btn("fan", "应用散热设置", "check", "primary", !info.firmware || p.power === null)}</div></div><div class="card">${title("实时转速")}<div id="fanbrief"></div></div></div><div id="blocker">${conflict(true)}</div>
+${
+  has
+    ? `<div class="card stack">${title("风扇曲线", btn("clearFan", "清除此风扇的曲线", "trash", "mini"))}<div class="fields">${field(
+        "选择风扇",
+        sel(
+          "fan",
+          Array.from(
+            { length: info.fans },
+            (_, i) =>
+              `风扇 ${i + 1} · ${p.curves.filter((c) => c.fan === i).length} 条曲线`,
+          ),
+          fan,
+        ),
+      )}${field("温度来源", sel("temp", names(info.sensors.map((x) => x.id)), temperature))}</div>${line("关联这条曲线", sw("useCurve", !!selectedCurve()), "同一风扇关联多个温度时，以增压需求最高的一条为准。")}
+<div class="between"><span class="meta" id="tempNow"></span><span class="meta">横轴 温度 °C　纵轴 增压 %</span></div><canvas class="curve" id="curve" aria-label="风扇温度曲线"></canvas><div id="points" class="row"></div><div class="row">${btn("newpoint", "插入节点", "plus", "mini")}${btn("delpoint", "移除节点", "minus", "mini")}${btn("defaultCurve", "还原默认曲线", "arrow-clockwise", "mini")}</div><p>点击空白处增加节点，拖动调整。右键可删除中间节点。编辑会选中手动模式，达到 95°C 时按满额增压处理。</p><details><summary>校准增压上限</summary>${field("当前风扇的增压上限（100–150）", input("limit", cfg.max_boost[fan] ?? 100, "number", 'min="100" max="150"'))}<p>默认 100。只有已获得本机的可靠校准值时才应提高。固件报告的最高转速：${info.maxrpm[fan] > 0 ? info.maxrpm[fan] + " RPM" : "未知"}。</p><div class="row">${btn("resetLimit", "恢复默认上限", "arrow-counter-clockwise", "mini")}${state.calibrating ? btn("stop", "停止校准", "stop", "mini") : btn("calibrate", "测量增压上限", "gauge", "mini", !live.ac)}</div></details></div>`
+    : ""
+}
+<div class="card stack">${title("处理器睿频", btn("boost", "应用睿频策略", "lightning", "mini", live.cpuBoost < 0))}<p>允许处理器在需要时超过基础频率。关掉它通常能减少发热，也可能让大型应用变慢。会改动当前 Windows 电源计划。</p>${live.cpuBoost >= 0 ? `<div class="fields">${field("接通电源", sel("acBoost", boost, Math.floor(live.cpuBoost / 10)))}${field("电池供电", sel("dcBoost", boost, live.cpuBoost % 10))}</div>` : notice("当前电源计划未提供睿频选项。")}</div>
+${live.tcc > 0 || live.xmp >= 0 ? `<details class="card"><summary>高级固件设置</summary>${notice("这些设置可能影响稳定性，并在退出程序后保留。仅在了解本机限制时使用。", true)}${live.tcc > 0 ? line("处理器温度上限 °C", `<div class="row">${input("tcc", live.tcc, "number", `min="${info.tccMax - info.offset}" max="${info.tccMax}"`)}${btn("tcc", "应用", "", "mini")}</div>`, `${info.tccMax - info.offset} – ${info.tccMax}°C`) : ""}${live.xmp >= 0 ? line("内存 XMP", `<div class="row">${sel("xmp", ["关闭", "配置 1", "配置 2"], live.xmp)}${btn("xmp", "应用", "", "mini")}</div>`) : ""}</details>` : ""}</div>`;
+}
+function drawCurve() {
+  const el = $("#curve");
+  if (!el) return;
+  let w = el.clientWidth,
+    h = el.clientHeight,
+    d = devicePixelRatio;
+  el.width = w * d;
+  el.height = h * d;
+  const ctx = el.getContext("2d");
+  ctx.scale(d, d);
+  let styles = getComputedStyle(document.documentElement),
+    accent = styles.getPropertyValue("--accent"),
+    muted = styles.getPropertyValue("--muted"),
+    x = (v) => 36 + ((w - 53) * v) / 100,
+    y = (v) => h - 26 - ((h - 40) * v) / 100;
+  ctx.textAlign = "center";
+  ctx.font = "12px Segoe UI";
+  ctx.fillStyle = muted;
+  for (let i = 0; i <= 100; i += 20) {
+    ctx.beginPath();
+    ctx.moveTo(x(0), y(i));
+    ctx.lineTo(x(100), y(i));
+    ctx.moveTo(x(i), y(0));
+    ctx.lineTo(x(i), y(100));
+    ctx.strokeStyle = styles.getPropertyValue("--line");
+    ctx.stroke();
+    ctx.fillText(i, x(i), h - 5);
+    ctx.fillText(i, 15, y(i) + 4);
+  }
+  for (const pts of [
+    ...profile()
+      .curves.filter((c) => c.fan === fan && c.sensor !== temperature)
+      .map((c) => c.points),
+    curve(),
+  ]) {
+    const current = pts === curve();
+    ctx.beginPath();
+    for (const [a, b] of pts) ctx.lineTo(x(a), y(b));
+    ctx.strokeStyle = current ? accent : "#e2ac65";
+    ctx.setLineDash(current ? [] : [5, 6]);
+    ctx.lineWidth = current ? 2.7 : 1.5;
+    ctx.stroke();
+    if (current) {
+      ctx.lineTo(x(100), y(0));
+      ctx.lineTo(x(0), y(0));
+      ctx.fillStyle = "#45ecdb16";
+      ctx.fill();
+      pts.forEach(([a, b], i) => {
+        ctx.beginPath();
+        ctx.arc(x(a), y(b), i === point ? 7 : 5, 0, Math.PI * 2);
+        ctx.fillStyle = i === point ? "#ffb56b" : accent;
+        ctx.fill();
+      });
+    }
+  }
+  const temp = live.values[temperature];
+  if (temp != null) {
+    ctx.beginPath();
+    ctx.moveTo(x(temp), y(0));
+    ctx.lineTo(x(temp), y(100));
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "#ffb56b";
+    ctx.stroke();
+  }
+  $("#points").innerHTML = curve()
+    .map(([a, b], i) =>
+      btn(
+        "point:" + i,
+        `${a}° · ${b}%`,
+        "",
+        "point " + (point === i ? "chosen" : ""),
+      ),
+    )
+    .join("");
+  const coord = (e) => {
+    const r = el.getBoundingClientRect();
+    return [
+      Math.round((100 * (e.clientX - r.left - 36)) / (w - 53)),
+      Math.round((100 * (h - 26 - e.clientY + r.top)) / (h - 40)),
+    ];
+  };
+  let dragging = false;
+  el.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    let [a, b] = coord(e);
+    let i = curve().findIndex(
+      ([t, u]) => Math.abs(a - t) < 3 && Math.abs(b - u) < 7,
+    );
+    if (i < 0) {
+      if (!insertPoint(a, b)) return;
+    } else {
+      point = i;
+      editCurve();
+    }
+    dragging = true;
+    el.setPointerCapture(e.pointerId);
+    drawCurve();
+    dragging = true;
+    el.onpointermove = (ev) => {
+      if (!el.hasPointerCapture(ev.pointerId)) return;
+      let [a, b] = coord(ev);
+      const pts = curve(),
+        prev = pts[point - 1],
+        next = pts[point + 1];
+      pts[point] = [
+        prev && next
+          ? Math.min(next[0] - 1, Math.max(prev[0] + 1, a))
+          : pts[point][0],
+        next ? Math.min(next[1], Math.max(prev?.[1] ?? 0, b)) : 100,
+      ];
+      changed();
+      let move = el.onpointermove;
+      drawCurve();
+      el.onpointermove = move;
+    };
+  };
+  el.onpointerup = (e) => {
+    dragging = false;
+    el.onpointermove = null;
+    if (el.hasPointerCapture(e.pointerId))
+      el.releasePointerCapture(e.pointerId);
+    render();
+  };
+  el.oncontextmenu = (e) => {
+    e.preventDefault();
+    const [a, b] = coord(e);
+    let i = curve().findIndex(
+      ([t, u]) => Math.abs(a - t) < 3 && Math.abs(b - u) < 7,
+    );
+    if (i > 0 && i < curve().length - 1) {
+      editCurve();
+      curve().splice(i, 1);
+      render();
+    }
+  };
+}
+function insertPoint(a, b) {
+  let c = curve(),
+    i = c.findIndex((p) => p[0] > a);
+  if (i < 1 || c.length >= 24 || a <= c[i - 1][0]) return false;
+  editCurve();
+  curve().splice(i, 0, [a, Math.min(c[i][1], Math.max(c[i - 1][1], b))]);
+  point = i;
+  return true;
+}
+function monitor() {
+  const p = pref(sensor);
+  return `<div class="stack"><div class="between"><div class="row">${btn("pause", state.paused ? "继续采样" : "暂停显示", state.paused ? "play" : "pause")}${btn("reset", "重置全部极值", "arrow-counter-clockwise")}${btn("csv", "导出读数", "download-simple")}</div>${btn("hidden", hidden ? "返回监测列表" : "已隐藏的传感器", hidden ? "eye" : "eye-slash", "plain text")}</div><div class="split sensor-grid"><div class="card"><div id="sensors"></div></div><div class="card stack">${title(sensorName(sensor), btn("resetOne", "重置", "", "mini"))}<div class="between"><span class="reading" id="sensorValue"></span><span class="meta">最近 60 次采样</span></div><canvas data-chart="${sensor}" class="bigchart"></canvas>${field("显示名称", input("pref.alias", p.alias, "text", `maxlength="32" placeholder="${esc(metric(sensor)[0])}"`))}<div>${line("显示在托盘", sw("pref.tray", p.tray))}${line("托盘颜色", input("pref.color", p.color, "color"))}${line("反转图标颜色", sw("pref.invert", p.invert))}${line("达到阈值时高亮", sw("pref.alarm", p.alarm))}${line("触发条件", `<div class="row">${sel("below", { no: "大于等于", yes: "小于" }, p.below ? "yes" : "no")}${input("pref.threshold", p.threshold, "number")}</div>`)}</div><div class="between">${btn("toggleHide", p.hidden ? "恢复显示" : "隐藏传感器", p.hidden ? "eye" : "eye-slash")}${btn("save", "保存设置", "floppy-disk", "primary")}</div></div></div><p>“—”表示当前没有读数。隐藏会停用该传感器的托盘图标和告警。暂停显示不影响已应用的风扇保护。</p></div>`;
+}
+function table() {
+  const activeIds = ids().filter((id) => !!cfg.prefs[id]?.hidden === hidden);
+  $("#sensors").innerHTML =
+    `<div class="sensor"><span>传感器</span><span>当前</span><span>最低</span><span>最高</span></div>` +
+    activeIds
+      .map((id) => {
+        let p = cfg.prefs[id],
+          v = live.values[id],
+          r = range[id] || [];
+        return `<div tabindex="0" role="button" data-act="metric:${id}" class="sensor ${id === sensor ? "focus" : ""} ${p?.alarm && v != null && (p.below ? v < p.threshold : v >= p.threshold) ? "alert" : ""}"><span title="${esc(sensorName(id))}">${esc(sensorName(id))}</span><span>${pretty(id)} <small>${metric(id)[2]}</small></span><span class="muted">${r[0] ?? "—"}</span><span class="muted">${r[1] ?? "—"}</span></div>`;
+      })
+      .join("") +
+    (activeIds.length ? "" : '<p class="empty">没有隐藏的传感器。</p>');
+  $("#sensorValue").textContent = pretty(sensor) + " " + metric(sensor)[2];
+}
+function profiles() {
+  const p = profile();
+  return `<div class="stack"><div class="between"><div class="row">${btn("copy", "复制当前", "copy")}${btn("new", "新建方案", "plus")}${btn("remove", "删除", "trash", "", !cfg.active)}</div>${btn("auto", state.auto ? "停止自动切换" : "开启自动切换", "arrows-clockwise", state.auto ? "chosen" : "")}</div><div class="split profiles"><div class="stack tight">${cfg.profiles.map((x, i) => `<button data-act="pick:${i}" class="profile ${cfg.active === i ? "chosen" : ""}">${icon(["sun", "moon", "game-controller"][i] || "stack")}<div class="grow">${esc(x.name)}<small>${!i ? "默认方案" : x.apps ? "应用触发" : x.source === "any" ? "手动切换" : x.source === "ac" ? "接通电源" : "电池供电"}${state.applied === i ? " · 已应用" : ""}</small></div>${icon("caret-right")}</button>`).join("")}</div>
+<div class="card stack">${field("方案名称", input("p.name", p.name, "text", 'maxlength="32"'))}${line("键盘与灯光", btn("go:1", light() ? fx[light().zones[0].effect] : "选择设备", "caret-right", "mini"))}${line("电源与风扇", btn("go:2", mode(p.power), "caret-right", "mini"))}${
+    cfg.active
+      ? `<h3>自动触发条件</h3>${field("电源条件", sel("p.source", { any: "不限", ac: "接通电源", dc: "电池供电" }, p.source))}${field("应用文件名或目录（用分号分隔）", input("p.apps", p.apps, "text", 'placeholder="game.exe;C:\\Games\\;LockApp.exe" maxlength="2048"'))}<div>${line("只在应用位于前台时", sw("p.foreground", p.foreground))}${line("优先于其他方案", sw("p.priority", p.priority))}${line(
+          "快捷键",
+          sel(
+            "p.shortcut",
+            Array.from({ length: 10 }, (_, i) =>
+              i ? "Ctrl + Shift + " + i : "按列表顺序",
+            ),
+            p.shortcut,
+          ),
+        )}</div>`
+      : notice("没有匹配规则时，自动切回此方案。默认方案不能删除。")
+  }<div class="actions">${btn("save", "保存方案", "floppy-disk")}${btn("apply", "应用当前方案", "play", "primary")}</div></div></div>${notice("自动切换只在本次运行期间生效。启用后将按应用和电源条件切换已保存的方案，保存更改会暂停自动切换。")}</div>`;
+}
+function settings() {
+  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}${info.devices.map((d) => line(d.name || "灯光设备", `<span class="pill">${layouts.filter((l) => l.device === d.id).length} 组布局</span>`, `VID ${(d.id >>> 16).toString(16).toUpperCase()} · PID ${(d.id & 65535).toString(16).toUpperCase()} · API ${d.api}`)).join("") || "<p>没有检测到兼容的灯光设备。</p>"}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between">${btn("quit", "完全退出", "power")}${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
+}
+function guide() {
+  return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.0</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
+    [
+      "我可以只看数据吗？",
+      "可以。启动时只读取数据，无需先退出旧版程序。开始控制前，请从托盘退出旧版灯光和风扇工具。",
+    ],
+    [
+      "怎样单独给 WASD 上色？",
+      "在键盘与灯光中选好布局，新增灯区，依次点击 W、A、S、D，选择常亮和喜欢的颜色，点击应用灯光。",
+    ],
+    [
+      "为什么风扇和温度显示为空？",
+      "先退出澄控，再右键程序选择以管理员身份运行。某些固件不支持控制；没有读到的数据会保留为空。",
+    ],
+    [
+      "怎样设置风扇？",
+      "优先使用固件自动档。自定义时，为每个风扇关联一个或多个温度传感器。横轴是温度，纵轴是在原有散热之上增加的力度。",
+    ],
+    [
+      "怎样停止？",
+      "使用侧栏的停止控制，或在系统托盘右键停止。软件会停止灯效发送，并尝试恢复接管前的模式。若要熄灯，请先将灯光亮度调至 0 并应用。",
+    ],
+    [
+      "快捷键怎么用？",
+      "在偏好设置里启用并保存。Ctrl + Shift + 数字切换方案，0 回到默认；Ctrl + Alt + 数字选择电源模式。Ctrl + Shift + F9 / F10 / F11 / F12 分别控制自动切换、动态效果、调暗和开关灯。Ctrl + Shift + 加减号调亮度。F17 切换 G 模式，F18 循环切换亮度。",
+    ],
+  ]
+    .map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`)
+    .join(
+      "",
+    )}</div><div class="card">${title("关于澄控")}<p>独立开源项目，核心应用使用 Rust 编写。硬件支持来自 T-Troll（Rik Lain）及 Alien Tools 贡献者，遵循 MIT 许可证。图标来自 Phosphor Icons。</p><div class="row">${btn("project", "项目主页", "arrow-up-right", "text plain")}${btn("upstream", "原始项目", "arrow-up-right", "text plain")}</div></div></div>`;
+}
+function update() {
+  if (!cfg) return;
+  $$("[data-read]").forEach((e) => (e.textContent = pretty(e.dataset.read)));
+  $$("[data-chart]").forEach((e) =>
+    chart(e, historyData[e.dataset.chart], metric(e.dataset.chart)[3]),
+  );
+  if ($("#powerLine"))
+    $("#powerLine").textContent =
+      (live.ac == null ? "电源状态未知" : live.ac ? "已接通电源" : "电池供电") +
+      (live.values.battery == null
+        ? ""
+        : "　·　电量 " + pretty("battery") + "%");
+  if ($("#capacity"))
+    $("#capacity").textContent =
+      live.ramTotal > 0 ? "　·　" + Math.round(live.ramTotal) + " GB 内存" : "";
+  if ($("#fanbrief")) $("#fanbrief").innerHTML = fansHTML();
+  for (const el of $$("#powerbrief,#modeNow"))
+    el.textContent =
+      live.power >= 0 ? "当前：" + mode(live.power) : "未读取到固件模式";
+  if ($("#sensors")) table();
+  if ($("#tempNow"))
+    $("#tempNow").textContent =
+      sensorName(temperature) + "　" + pretty(temperature) + " °C";
+  if ($("#curve") && !$("#curve").matches(":active")) drawCurve();
+  if ($("#blocker")) $("#blocker").innerHTML = conflict(page === 2);
+  paintKeys();
+}
+function pick(i) {
+  cfg.active = i;
+  zone = 0;
+  point = 1;
+  changed();
+  render();
+}
+function change(el) {
+  const k = el.dataset.val;
+  if (!k) return;
+  let v = el.type === "checkbox" ? el.checked : el.value;
+  if (
+    el.type === "number" ||
+    el.type === "range" ||
+    ["interval", "dim_idle", "l.hardware", "p.shortcut"].includes(k)
+  )
+    v = Number(v);
+  const p = profile();
+  if (k === "mapDevice" || k === "ledId" || k === "ledName") return;
+  if (k.startsWith("map.")) {
+    light().custom[k.slice(4)] = v;
+    changed();
+    if (k === "map.width" && v > 0 && v <= 32) {
+      mappingOpen = true;
+      render();
+    }
+    return;
+  }
+  if (k.startsWith("pos.")) {
+    let key = light().custom.keys.find((k2) => k2.id === +k.slice(4));
+    if (key && v >= 0 && v <= 1023) {
+      key.pos = v;
+      changed();
+    }
+    return;
+  }
+  if (k === "active") return pick(+v);
+  if (k === "zone") {
+    zone = +v;
+    return render();
+  }
+  if (k === "fan") {
+    fan = +v;
+    return render();
+  }
+  if (k === "temp") {
+    temperature = v;
+    return render();
+  }
+  if (k === "startup") {
+    el.checked = info.startup;
+    return send("startup", { enable: v });
+  }
+  if (["tcc", "xmp", "acBoost", "dcBoost"].includes(k)) return;
+  if (k === "layout") {
+    if (+v === 9999) return;
+    mappingOpen = false;
+    p.light = +v < 0 ? null : newLight(+v);
+    zone = 0;
+  } else if (k === "useCurve") {
+    if (v) editCurve();
+    else p.curves = p.curves.filter((c) => c !== selectedCurve());
+  } else if (k === "power") p.power = v === "none" ? null : +v;
+  else if (k === "limit") {
+    while (cfg.max_boost.length <= fan) cfg.max_boost.push(100);
+    cfg.max_boost[fan] = v;
+  } else if (k === "modeName") cfg.mode_names[p.power] = v;
+  else if (k === "below") pref(sensor).below = v === "yes";
+  else if (k.startsWith("pref.")) pref(sensor)[k.slice(5)] = v;
+  else if (k.startsWith("white.")) light().white[+k.slice(6)] = v;
+  else if (k.startsWith("l.")) light()[k.slice(2)] = v;
+  else if (k.startsWith("z.")) group()[k.slice(2)] = v;
+  else if (k.startsWith("p.")) p[k.slice(2)] = v;
+  else if (Object.hasOwn(cfg, k)) cfg[k] = v;
+  changed();
+  if (el.type === "range") {
+    const out = el.closest(".row")?.querySelector("output");
+    if (out) out.textContent = v + (el.max === "100" ? "%" : "");
+    paintKeys();
+    return;
+  }
+  if (el.type === "color") {
+    paintKeys();
+    return;
+  }
+  if (["text", "number"].includes(el.type)) {
+    if (k === "p.name")
+      $("[data-val=active]").selectedOptions[0].textContent = v;
+    return;
+  }
+  if (k === "theme" || k === "solid") applyTheme();
+  if (el.type !== "checkbox" || k === "useCurve") render();
+}
+function save(next) {
+  if (!window.ipc) return toast("仅桌面版支持本机配置", true);
+  afterSave = next;
+  send("save", { config: cfg });
+}
+function saveFile(data, type, name) {
+  const a = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+}
+function action(key) {
+  let [act, ...rest] = key.split(":");
+  const arg = rest.join(":"),
+    i = +arg,
+    p = profile(),
+    l = light(),
+    val = (id) => +document.querySelector(`[data-val="${id}"]`).value;
+  switch (act) {
+    case "go":
+      return go(i);
+    case "save":
+      return save();
+    case "pick":
+      return pick(i);
+    case "metric":
+      sensor = arg;
+      hidden = !!cfg.prefs[arg]?.hidden;
+      return go(3);
+    case "confirm":
+      $("#dialog").close();
+      return confirmAction?.();
+    case "cancel":
+      return $("#dialog").close();
+    case "labels":
+      showKeys = !showKeys;
+      return render();
+    case "color":
+      group().a = arg;
+      break;
+    case "makeMap":
+    case "editMap": {
+      const d = info.devices.find((d) => d.id === val("mapDevice"));
+      if (!d) return;
+      let base =
+        act === "editMap" && l
+          ? structuredClone(layout())
+          : {
+              device: d.id,
+              name: "我的灯位",
+              model: "自定义",
+              width: 16,
+              keys: [],
+            };
+      if (base.device !== d.id) return toast("请先选择同一台设备。", true);
+      if (act === "editMap") {
+        base.keys.forEach((k, i) => {
+          k.pos = i;
+        });
+        base.width = Math.min(32, base.width);
+      }
+      p.light = { ...newLight(0), device: d.id, layout: 9999, custom: base };
+      zone = 0;
+      mappingOpen = true;
+      break;
+    }
+    case "insertKey": {
+      const id = val("ledId"),
+        map = l.custom;
+      let name = $("[data-val=ledName]").value.trim() || "灯位 " + id;
+      let d = info.devices.find((d) => d.id === l.device);
+      if (!d) return toast("未检测到设备");
+      let max = { 4: 63, 5: 191, 8: 191, 2: 23, 3: 23, 6: 23 }[d.api] ?? 7;
+      if (
+        !Number.isInteger(id) ||
+        id < 0 ||
+        id > max ||
+        map.keys.some((k) => k.id === id)
+      )
+        return toast("请输入 0 至 " + max + " 中未使用的灯号", true);
+      let pos = 0;
+      while (map.keys.some((k) => k.pos === pos)) pos++;
+      map.keys.push({
+        id,
+        name,
+        pos,
+        flags: d.api === 4 && id === 4 ? 1 : 0,
+        vk: /^[0-9A-Za-z]$/.test(name) ? name.toUpperCase().charCodeAt(0) : 0,
+      });
+      mappingOpen = true;
+      break;
+    }
+    case "dropKey":
+      l.custom.keys = l.custom.keys.filter((k) => k.id !== i);
+      for (const z of l.zones) z.ids = z.ids.filter((n) => n !== i);
+      mappingOpen = true;
+      break;
+    case "testLamp": {
+      if (live.rgbConflicts?.length)
+        return toast("请先退出 " + live.rgbConflicts.join("、"), true);
+      const only = structuredClone(l);
+      only.custom.keys = only.custom.keys.filter((k) => k.id === i);
+      only.zones = [{ ...defaultZone(), effect: "static", a: "#38c6ff" }];
+      only.hardware = -1;
+      only.indicators = true;
+      only.brightness = 20;
+      return modal(
+        "试亮灯号 " + i + "？",
+        "将停止当前动态灯效，并向所选设备发送低亮度蓝色。亮度可能作用于整台设备，颜色可能保持。",
+        () => send("testLamp", { light: only }),
+        "发送试色",
+      );
+    }
+    case "clearKeys":
+      group().ids = [];
+      break;
+    case "addZone":
+      l.zones.push({
+        ...defaultZone(),
+        effect: "static",
+        a: presetColors[l.zones.length % 6],
+      });
+      zone = l.zones.length - 1;
+      break;
+    case "removeZone":
+      l.zones.splice(zone, 1);
+      zone = 0;
+      break;
+    case "key":
+      if (!l || page !== 1) return;
+      let a = group().ids;
+      if (a.includes(i)) a.splice(a.indexOf(i), 1);
+      else a.push(i);
+      break;
+    case "toggleHide":
+      pref(sensor).hidden = !hidden;
+      hidden = !hidden;
+      break;
+    case "hidden":
+      hidden = !hidden;
+      sensor = ids().find((id) => !!cfg.prefs[id]?.hidden === hidden) || sensor;
+      return render();
+    case "resetOne":
+      historyData[sensor] = [];
+      return send("reset", { id: sensor });
+    case "reset":
+      historyData = {};
+      return send("reset");
+    case "point":
+      point = i;
+      return drawCurve();
+    case "newpoint": {
+      const c = curve();
+      let j = 1;
+      for (let k = 2; k < c.length; k++)
+        if (c[k][0] - c[k - 1][0] > c[j][0] - c[j - 1][0]) j = k;
+      if (
+        !insertPoint(
+          Math.round((c[j - 1][0] + c[j][0]) / 2),
+          Math.round((c[j - 1][1] + c[j][1]) / 2),
+        )
+      )
+        return toast("已经达到节点上限", true);
+      break;
+    }
+    case "delpoint":
+      if (!point || point === curve().length - 1)
+        return toast("起点和终点需要保留");
+      editCurve();
+      curve().splice(point, 1);
+      point--;
+      break;
+    case "defaultCurve":
+      editCurve();
+      selectedCurve().points = newPoints();
+      break;
+    case "clearFan":
+      p.curves = p.curves.filter((c) => c.fan !== fan);
+      break;
+    case "calibrate":
+      return modal(
+        "校准风扇 " + (fan + 1) + "？",
+        "会暂时进入手动模式，逐步增加这只风扇的转速并提高噪声。请保持插电、空闲。约需 1 分钟，可随时停止。完成后尝试恢复原模式，测量结果需要另行保存。",
+        () => send("calibrate", { n: fan }),
+        "开始测量",
+      );
+    case "resetLimit":
+      while (cfg.max_boost.length <= fan) cfg.max_boost.push(100);
+      cfg.max_boost[fan] = 100;
+      break;
+    case "copy":
+    case "new":
+      if (cfg.profiles.length >= 40) return toast("最多可保存 40 个方案");
+      let q =
+        act === "copy"
+          ? structuredClone(p)
+          : newProfile("新方案", l?.layout ?? -1);
+      q.name =
+        act === "copy"
+          ? q.name.slice(0, 24) + " 副本"
+          : "新方案 " + (cfg.profiles.length + 1);
+      q.apps = "";
+      q.source = "any";
+      q.shortcut = 0;
+      cfg.profiles.push(q);
+      return pick(cfg.profiles.length - 1);
+    case "remove":
+      return modal(
+        "移除这个方案？",
+        p.name + " 将从编辑区移除，保存后生效。",
+        () => {
+          cfg.profiles.splice(cfg.active, 1);
+          pick(0);
+        },
+        "移除",
+      );
+    case "apply":
+    case "lights":
+    case "fan": {
+      const needsFan = act === "fan" || (act === "apply" && p.power !== null),
+        needsLight = act === "lights" || (act === "apply" && !!l);
+      if (!needsFan && !needsLight)
+        return toast("请先选择灯光设备或电源模式。", true);
+      if (needsLight && !info.devices.some((d) => d.id === l?.device))
+        return toast("请先选择已连接的灯光设备。", true);
+      if (needsFan && !info.firmware)
+        return toast("固件控制不可用，请检查管理员权限。", true);
+      const blocks = live[needsFan ? "conflicts" : "rgbConflicts"];
+      if (blocks?.length)
+        return modal(
+          "请先退出其他控制程序",
+          blocks.join("、") + " 正在运行。请从托盘退出这些程序，稍后重新应用。",
+          () => {},
+          "知道了",
+        );
+      let text = [
+        needsLight
+          ? `灯光：${fx[l.zones[0].effect]}，亮度 ${l.brightness}%。停止后可能保留最后的颜色。`
+          : "",
+        needsFan ? "电源：" + mode(p.power) + "。退出时尝试恢复原模式。" : "",
+        "先保存全部编辑，再发送以上设置。",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return modal(
+        "应用「" + p.name + "」",
+        text,
+        () => save(() => send(act, { profile: profile(), n: cfg.active })),
+        "保存并应用",
+      );
+    }
+    case "boost":
+      return modal(
+        "更改当前电源计划？",
+        "将分别修改插电和电池供电的睿频策略。退出后仍会保留。",
+        () => send("boost", { n: val("acBoost"), dc: val("dcBoost") }),
+      );
+    case "tcc":
+    case "xmp":
+      return modal(
+        "修改固件设置？",
+        `将${act === "tcc" ? "温度上限" : "内存 XMP"}设为 ${val(act)}。此操作可能影响系统稳定性，退出后不会自动恢复。`,
+        () => send(act, { n: val(act) }),
+      );
+    case "auto":
+      if (state.auto) return send("auto");
+      return modal(
+        "开启自动切换？",
+        "将保存所有方案并允许本次运行按规则自动应用灯光和风扇设置。没有匹配项时应用默认方案。",
+        () => save(() => send("auto")),
+        "保存并开启",
+      );
+    case "recover":
+      return modal(
+        "恢复上一份有效配置？",
+        "将停止接管并替换当前编辑区和已保存配置。",
+        () => send("recover"),
+        "恢复",
+      );
+    case "rescan":
+      return modal(
+        "保存并重启澄控？",
+        "当前控制会停止。重启后将重新读取硬件。",
+        () => save(() => send("rescan")),
+        "重新检测",
+      );
+    case "export":
+      return saveFile(
+        JSON.stringify(cfg, null, 2),
+        "application/json",
+        "LumaDeck.json",
+      );
+    case "import":
+      return $("#file").click();
+    case "csv":
+      return saveFile(
+        "\ufeff名称,当前,最低,最高,单位\r\n" +
+          ids()
+            .map((id) =>
+              [
+                '"' +
+                  sensorName(id)
+                    .replace(/"/g, '""')
+                    .replace(/^[=+@-]/, "'$&") +
+                  '"',
+                live.values[id] ?? "",
+                ...(range[id] || ["", ""]),
+                metric(id)[2],
+              ].join(","),
+            )
+            .join("\r\n"),
+        "text/csv",
+        "LumaDeck.csv",
+      );
+    case "quit":
+      if (dirty)
+        return modal(
+          "放弃未保存的更改？",
+          "退出后将停止控制。",
+          () => send("quit"),
+          "退出",
+        );
+      return send("quit");
+    default:
+      return send(act);
+  }
+  changed();
+  render();
+}
+window.receive = (m) => {
+  switch (m.type) {
+    case "init":
+      info = m.info;
+      layouts = m.layouts;
+      layoutPreview =
+        layouts.find((l) => l.model.includes("G16 7630")) || layouts[0];
+      cfg = m.config || defaults();
+      render();
+      break;
+    case "sample":
+      if (!m.data?.values) return;
+      live = m.data;
+      range = m.range || {};
+      for (const [id, v] of Object.entries(live.values)) {
+        let h = (historyData[id] ??= []);
+        h.push(v);
+        if (h.length > 60) h.shift();
+      }
+      if (!lastSample) {
+        render();
+        requestAnimationFrame(() =>
+          send("smoke", {
+            title: $("#top h1")?.textContent,
+            metrics: $$("[data-read]").length,
+            model: !!info.model,
+            keys: $$("[data-led]").length,
+          }),
+        );
+      } else update();
+      lastSample = Date.now();
+      break;
+    case "calibrated":
+      while (cfg.max_boost.length <= m.fan) cfg.max_boost.push(100);
+      cfg.max_boost[m.fan] = m.best;
+      changed();
+      render();
+      toast(`测得 ${m.rpm} RPM，建议上限 ${m.best}。请保存设置。`);
+      break;
+    case "validated":
+      cfg = m.config;
+      zone = 0;
+      changed();
+      go(4);
+      toast("配置已导入编辑区，快捷键默认关闭");
+      break;
+    case "saved":
+      if (m.recover) {
+        cfg = m.config;
+        zone = 0;
+      }
+      dirty = false;
+      render();
+      toast(m.recover ? "已恢复上次备份" : "已保存到本机");
+      {
+        let f = afterSave;
+        afterSave = null;
+        f?.();
+      }
+      break;
+    case "state": {
+      const before = state;
+      state = m;
+      status();
+      if (
+        !editing &&
+        [2, 3, 4].includes(page) &&
+        (before.paused !== m.paused ||
+          before.power !== m.power ||
+          before.calibrating !== m.calibrating ||
+          before.auto !== m.auto ||
+          before.applied !== m.applied)
+      )
+        render();
+      break;
+    }
+    case "startup":
+      info.startup = m.value;
+      render();
+      toast(m.value ? "已开启开机启动" : "已关闭开机启动");
+      break;
+    case "select":
+      if (m.id) action("metric:" + m.id);
+      break;
+    case "error":
+      afterSave = null;
+      toast(m.text, true);
+      break;
+    case "note":
+      toast(m.text);
+      break;
+  }
+};
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-act]");
+  if (el && !el.disabled) action(el.dataset.act);
+});
+document.addEventListener("input", (e) => {
+  if (["range", "text", "number", "color"].includes(e.target.type))
+    change(e.target);
+});
+document.addEventListener("change", async (e) => {
+  let el = e.target;
+  if (el.id === "file") {
+    try {
+      let f = el.files[0];
+      if (!f || f.size > 1024 * 1024) throw Error();
+      let data = JSON.parse(await f.text());
+      send("validate", { config: data });
+    } catch {
+      toast("无法导入配置，请检查文件。", true);
+    }
+    return;
+  }
+  if (!["text", "range", "number", "color"].includes(el.type)) change(el);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches("[role=button]")) e.target.click();
+  if (e.ctrlKey && e.key === "s") {
+    e.preventDefault();
+    save();
+  }
+});
+window.addEventListener("resize", update);
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+  if (cfg) applyTheme();
+});
+setInterval(() => {
+  if (
+    cfg &&
+    page <= 1 &&
+    light() &&
+    !document.hidden &&
+    !matchMedia("(prefers-reduced-motion:reduce)").matches
+  )
+    paintKeys();
+}, 150);
+function mapEditor() {
+  const l = light(),
+    custom = l?.custom,
+    dev = info.devices.find((d) => d.id === l?.device);
+  const devices = Object.fromEntries(
+    info.devices.map((d) => [d.id, deviceName(d)]),
+  );
+  if (!info.devices.length) return "";
+  return `<details class="card" id="mapEditor" ${mappingOpen ? "open" : ""}><summary>手动匹配灯位与网格</summary><div class="stack">${notice("同一机型可能使用不同键盘。自定义布局只记录你选中的设备和灯号。单灯试色会改动灯光和亮度，先退出其他控制工具。")}
+<div class="row">${sel("mapDevice", devices, dev?.id || info.devices[0].id)}${btn("makeMap", "新建空白布局", "plus", "mini")}${l && dev && !custom ? btn("editMap", "复制现有灯位", "copy", "mini") : ""}</div>
+${
+  custom
+    ? `<div class="fields">${field("布局名称", input("map.name", custom.name, "text", 'maxlength="32"'))}${field("每行灯位数", input("map.width", custom.width, "number", 'min="1" max="32"'))}</div>
+<div class="mapping">${field("灯号", input("ledId", nextLamp(custom), "number", 'min="0" max="191"'))}${field("显示名称", input("ledName", "", "text", 'placeholder="例如 W、左侧灯带" maxlength="24"'))}${btn("insertKey", "加入网格", "plus", "mini")}</div>
+<div class="map-scroll">${custom.keys.map((k) => `<div class="line"><strong>${k.id} · ${esc(k.name)}</strong>${input("pos." + k.id, k.pos, "number", 'min="0" max="1023" title="网格序号，从 0 开始"')}${btn("testLamp:" + k.id, "试色", "lightbulb", "mini", !!(k.flags & 1))}${btn("dropKey:" + k.id, "移除", "minus", "mini")}</div>`).join("")}</div><p>网格位置从 0 开始。英文单字母和数字自动关联对应按键。试色使用 20% 亮度，电源键不参与。插入至少一盏灯才能保存。</p>`
+    : ""
+}</div></details>`;
+}
+function nextLamp(map) {
+  for (let n = 0; n < 192; n++) if (!map.keys.some((k) => k.id === n)) return n;
+  return 0;
+}
+function deviceName(d) {
+  return (
+    (d.name || (d.api === 5 ? "键盘灯光接口" : "设备")) +
+    " · " +
+    (d.id >>> 16).toString(16).padStart(4, "0").toUpperCase() +
+    ":" +
+    (d.id & 65535).toString(16).padStart(4, "0").toUpperCase()
+  );
+}
+let mappingOpen = false;
+
+send("ready");

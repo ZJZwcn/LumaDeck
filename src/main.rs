@@ -1,0 +1,208 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod board;
+mod engine;
+mod model;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use board::{Board, wide};
+use model::{Config, rgb};
+use serde_json::{Value, json};
+use std::{
+    fs, ptr,
+    time::{Duration, Instant},
+};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder},
+    platform::windows::WindowExtWindows,
+    window::WindowBuilder,
+};
+use windows_sys::Win32::{
+    Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+    System::Threading::CreateMutexW,
+};
+use wry::{WebContext, WebViewBuilder};
+unsafe extern "C" {
+    fn tray_start(hwnd: *mut std::ffi::c_void);
+    fn tray_finish();
+    fn tray_next() -> i32;
+    fn tray_icon(id: i32, value: i32, color: i32, invert: i32, tip: *const u16);
+    fn keys(on: i32) -> i32;
+}
+fn html() -> String {
+    let css = include_str!("../ui/style.css").replace(
+        "../assets/back.webp",
+        &format!(
+            "data:image/webp;base64,{}",
+            STANDARD.encode(include_bytes!("../assets/back.webp"))
+        ),
+    );
+    let js = include_str!("../ui/app.js")
+        .replace(
+            "../assets/prism.webp",
+            &format!(
+                "data:image/webp;base64,{}",
+                STANDARD.encode(include_bytes!("../assets/prism.webp"))
+            ),
+        )
+        .replace(
+            "../assets/mark.png",
+            &format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(include_bytes!("../assets/mark.png"))
+            ),
+        );
+    include_str!("../ui/index.html")
+        .replace("style.css\" />", "style.css\">")
+        .replace(
+            "<link rel=\"stylesheet\" href=\"style.css\">",
+            &format!("<style>{css}</style>"),
+        )
+        .replace(
+            "<script src=\"icons.js\"></script>",
+            &format!("<script>{}</script>", include_str!("../ui/icons.js")),
+        )
+        .replace(
+            "<script src=\"app.js\"></script>",
+            &format!("<script>{js}</script>"),
+        )
+}
+#[test]
+fn inline_assets() {
+    let doc = html();
+    assert!(doc.contains("<style>"));
+    assert!(!doc.contains("src=\"app.js"));
+    assert!(!doc.contains("../assets/"));
+    assert!(doc.contains("data:image/webp;base64,"));
+    assert!(doc.contains("<script>const icons="));
+}
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    let arg = |s: &str| args.iter().any(|a| a == s);
+    if arg("--check") {
+        let mut b = Board::open(false);
+        b.sample();
+        std::thread::sleep(Duration::from_millis(1200));
+        let sample = b.sample();
+        let _ = fs::write(
+            "lumadeck-check.json",
+            json!({"info":b.info,"sample":sample,"layoutCount":b.maps.len()}).to_string(),
+        );
+        return;
+    }
+    if arg("--fixture") {
+        let _ = fs::write(
+            "layouts.json",
+            serde_json::to_vec(&model::layouts()).unwrap(),
+        );
+        return;
+    }
+    let startup = arg("--startup");
+    let check = arg("--smoke-test");
+    let lock = unsafe {
+        CreateMutexW(
+            ptr::null(),
+            0,
+            wide(if check {
+                "Local\\LumaDeck.Check"
+            } else {
+                "Local\\LumaDeck.Control"
+            })
+            .as_ptr(),
+        )
+    };
+    let lock = lock as isize;
+    if lock == 0 || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return;
+    }
+    let el = EventLoopBuilder::<Value>::with_user_event().build();
+    let proxy = el.create_proxy();
+    let ui = el.create_proxy();
+    let win = WindowBuilder::new()
+        .with_title("澄控 · LumaDeck")
+        .with_inner_size(LogicalSize::new(1190., 790.))
+        .with_min_inner_size(LogicalSize::new(850., 600.))
+        .with_visible(!startup && !check)
+        .build(&el)
+        .unwrap();
+    let mut ctx = WebContext::new(Some(engine::folder().join(if check {
+        "Smoke"
+    } else {
+        "Browser"
+    })));
+    let view = WebViewBuilder::new_with_web_context(&mut ctx)
+        .with_html(html())
+        .with_navigation_handler(|s| s == "about:blank" || s.starts_with("data:text/html"))
+        .with_ipc_handler(move |req| {
+            if req.body().len() < 2_000_000
+                && let Ok(m) = serde_json::from_str::<Value>(req.body())
+            {
+                let _ = ui.send_event(json!({"fromUi":m}));
+            }
+        })
+        .build(&win)
+        .expect("需要 Microsoft Edge WebView2 运行时");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || engine::worker(rx, proxy));
+    let mut worker = Some(worker);
+    let mut cfg = Config::default();
+    let mut tray = Vec::<String>::new();
+    let mut initialized = false;
+    let mut last = Instant::now();
+    let started = last;
+    let mut restart = false;
+    if !check {
+        unsafe {
+            tray_start(win.hwnd() as _);
+            tray_icon(0, 0, 0, 0, wide("澄控 · LumaDeck").as_ptr());
+        }
+    }
+    el.run(move |ev,_,flow|{
+    *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(150));
+    let send=|v:Value|{let _=tx.send(v);};let show=|v:Value|{let _=view.evaluate_script(&format!("window.receive?.({v})"));};
+    match ev{
+        Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{if cfg.minimize{win.set_visible(false)}else{send(json!({"op":"quit"}))}},
+        Event::UserEvent(v)=>{
+            if let Some(m)=v.get("fromUi"){
+                match m["op"].as_str(){
+                    Some("smoke") if check=>{let _=fs::write("lumadeck-smoke.json",m.to_string());send(json!({"op":"quit"}));},
+                    Some("ready")=>send(m.clone()),_ if check=>{},
+                    Some("hide")=>win.set_visible(false),Some("quit")=>send(json!({"op":"quit"})),
+                    Some("project"|"upstream"|"updates")=>{let url=match m["op"].as_str(){Some("upstream")=>"https://github.com/T-Troll/alien-tools",Some("updates")=>"https://github.com/ZJZwcn/LumaDeck/releases",_=>"https://github.com/ZJZwcn/LumaDeck"};let _=std::process::Command::new("explorer.exe").arg(url).spawn();},
+                    _=>send(m.clone())
+                }
+            }else{
+                let tag=v["type"].as_str().unwrap_or("");
+                if tag=="init"||tag=="saved"{
+                    if let Ok(c)=serde_json::from_value::<Config>(v["config"].clone()){
+                        if !check && c.hotkeys!=cfg.hotkeys{let n=unsafe{keys(c.hotkeys as i32)};if n>0{show(json!({"type":"error","text":format!("有 {n} 个快捷键已被其他程序占用")}))}}
+                        cfg=c;
+                    }
+                    if tag=="init"{initialized=true;if startup&&!cfg.start_hidden&&!check{win.set_visible(true)}}
+                }
+                if tag=="sample" && !check{
+                    let ids:Vec<String>=cfg.prefs.iter().filter(|(k,p)|p.tray&&!p.hidden&&v["data"]["values"][k].is_number()).map(|(k,_)|k.clone()).collect();
+                    for i in ids.len()..tray.len(){unsafe{tray_icon(i as i32+1,0,0,0,ptr::null())}}
+                    for(i,id)in ids.iter().enumerate(){let p=&cfg.prefs[id];let x=v["data"]["values"][id].as_f64().unwrap_or(0.);let alarm=p.alarm && if p.below{x<p.threshold}else{x>=p.threshold};let [r,g,b]=if alarm{[255,88,78]}else{rgb(&p.color).unwrap_or([80,216,238])};let color=i32::from_le_bytes([r,g,b,0]);let name=if p.alias.is_empty(){id}else{&p.alias};let range=&v["range"][id];let tip=wide(&format!("{name}  当前 {x:.0}   最低 {}   最高 {}",range[0],range[1]));unsafe{tray_icon(i as i32+1,x.round()as i32,color,p.invert as i32,tip.as_ptr())}}
+                    tray=ids;
+                }
+                if tag=="restart"{restart=true;send(json!({"op":"quit"}));}
+                if tag=="error" && !check { win.set_visible(true); }
+ if tag=="exit"{*flow=ControlFlow::Exit;}else if initialized{show(v);}
+            }
+        },
+        Event::MainEventsCleared if last.elapsed()>Duration::from_millis(120)=>{
+            last=Instant::now();if check{if started.elapsed()>Duration::from_secs(20){*flow=ControlFlow::Exit;}}else{
+                let code=unsafe{tray_next()};match code{
+                    1000..=1999=>{win.set_visible(true);win.set_minimized(false);win.set_focus();if code>1000{show(json!({"type":"select","id":tray.get((code-1001)as usize)}))}},
+                    2000.. =>send(json!({"op":"reset","id":if code>2000{tray.get((code-2001)as usize)}else{None}})),
+                    10=>send(json!({"op":"pause"})),12=>send(json!({"op":"stop"})),13=>send(json!({"op":"quit"})),100..=127=>send(json!({"op":"hotkey","n":code-100})),_=>{}
+                }
+            }
+        },
+        Event::LoopDestroyed=>{if !check{unsafe{keys(0);tray_finish()}}
+ if let Some(t)=worker.take() && (t.is_finished()||!check){let _=t.join();}
+ if restart{unsafe{windows_sys::Win32::Foundation::CloseHandle(lock as _)};let _=std::process::Command::new(std::env::current_exe().unwrap()).spawn();}},_=>{}
+    }
+ })
+}
