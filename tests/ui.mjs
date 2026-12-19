@@ -13,6 +13,7 @@ const layouts = JSON.parse(fs.readFileSync(path.join(root, "layouts.json")));
 const id = layouts.find((l) => l.model.includes("G16 7630")).device;
 const info = {
   model: "Dell G16 7630",
+  dellG: true,
   cpu: "Intel® Core™ i9-13900HX",
   devices: [{ id, name: "DELL Technologies Keyboard", api: 5 }],
   admin: true,
@@ -119,6 +120,10 @@ try {
     render();
   });
   await snap("overview");
+  if (process.env.LUMA_VISUAL)
+    await p.screenshot({
+      path: path.join(process.env.LUMA_VISUAL, "overview.png"),
+    });
   for (const width of [1190, 850, 1440]) {
     await p.setViewportSize({ width, height: 790 });
     for (let i = 0; i < 7; i++) {
@@ -185,6 +190,203 @@ try {
   assert.equal(
     await p.evaluate(() => window.cmds.some((c) => c.op === "apply")),
     false,
+  );
+  await click("go:5");
+  const glass = p.locator("#glassBlur");
+  assert.equal(await glass.inputValue(), "40");
+  const background = () =>
+    p.evaluate(
+      () => window.cmds.filter((c) => c.op === "material").at(-1).blur,
+    );
+  const glassLevel = await background();
+  for (const level of [0, 40, 100]) {
+    await glass.fill(String(level));
+    assert.equal(await p.locator("#blurValue").innerText(), level + "%");
+    assert.equal(
+      await p.evaluate(
+        () => getComputedStyle(document.querySelector("main")).filter,
+      ),
+      "none",
+    );
+    assert.equal(await background(), level);
+    assert.equal(
+      await p.evaluate(
+        () => window.cmds.filter((c) => c.op === "material").at(-1).enabled,
+      ),
+      true,
+    );
+    await p.evaluate(
+      (blur) => window.receive({ type: "material", kind: "live", blur }),
+      level,
+    );
+    assert.ok(
+      await p.evaluate(() =>
+        getComputedStyle(document.body).backgroundColor.startsWith("rgba"),
+      ),
+    );
+    if (process.env.LUMA_VISUAL)
+      await p.screenshot({
+        path: path.join(process.env.LUMA_VISUAL, "glass-" + level + ".png"),
+      });
+  }
+  await click("save");
+  const stored = await p.evaluate(
+    () => window.cmds.filter((c) => c.op === "save").at(-1).config,
+  );
+  assert.equal(stored.glass_blur, 100);
+  await p.evaluate(
+    (config) => window.receive({ type: "init", info, layouts, config }),
+    stored,
+  );
+  assert.equal(await glass.inputValue(), "100");
+  await click("resetBlur");
+  assert.equal(await background(), glassLevel);
+  await p.locator("[data-val=solid]").click();
+  assert.ok(await glass.isDisabled());
+  assert.equal(await p.locator("#ambient").isVisible(), false);
+  await p.locator("[data-val=solid]").click();
+  assert.ok(await glass.isEnabled());
+  await p.locator("#top h1").dblclick();
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).action), "maximize");
+  await p.evaluate(() =>
+    window.receive({ type: "windowState", maximized: true }),
+  );
+  assert.equal(
+    await p.locator("[data-act=maximize]").getAttribute("aria-label"),
+    "还原窗口",
+  );
+  await click("maximize");
+  await p.evaluate(() =>
+    window.receive({ type: "windowState", maximized: false }),
+  );
+  await click("minimize");
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).action), "minimize");
+  await click("close");
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).op), "close");
+  await p.evaluate(() => window.receive({ type: "closeRequested" }));
+  await click("cancel");
+  assert.equal(
+    await p.evaluate(() => window.cmds.some((c) => c.op === "quit")),
+    false,
+  );
+  console.log(
+    "PASS: window controls, close guard, blur preview, reset, solid, settings reload",
+  );
+  await p.evaluate(() => {
+    cfg = defaults();
+    live.ac = true;
+    live.power = 161;
+    live.conflicts = [];
+    render();
+  });
+  await click("go:4");
+  assert.equal(await p.evaluate(() => trips.length), 0);
+  await click("pick:2");
+  assert.equal(await p.evaluate(() => profile().name), "Dell G 模式");
+  await click("go:2");
+  assert.equal(await p.locator("[data-val=power]").inputValue(), "171");
+  await click("fan");
+  assert.match(await p.locator("dialog").innerText(), /Dell G 模式/);
+  await click("confirm");
+  assert.equal(
+    await p.evaluate(
+      () => window.cmds.filter((m) => m.op === "fan").at(-1).profile.power,
+    ),
+    171,
+  );
+  await p.evaluate(() => {
+    live.ac = false;
+    update();
+  });
+  assert.ok(await p.locator("[data-act=fan]").isDisabled());
+  assert.match(await p.locator("#gHint").innerText(), /接通电源/);
+  await p.evaluate(() => {
+    live.ac = true;
+    info.gmode = false;
+    update();
+  });
+  assert.ok(await p.locator("[data-act=fan]").isDisabled());
+  await p.evaluate(() => {
+    info.admin = false;
+    update();
+  });
+  assert.match(await p.locator("#gHint").innerText(), /管理员/);
+  assert.deepEqual(
+    await p.evaluate(() => {
+      info.dellG = false;
+      info.gmode = true;
+      info.admin = true;
+      const old = defaults();
+      const other = old.profiles[2];
+      info.dellG = true;
+      if (other.light) other.light.custom = null;
+      old.profiles[2] = Object.fromEntries(Object.entries(other).reverse());
+      const custom = structuredClone(old);
+      custom.profiles[2].power = 0;
+      const edited = structuredClone(old);
+      edited.profiles[2].light.brightness = 22;
+      return [
+        other.name,
+        other.power,
+        initConfig(old).profiles[2].power,
+        initConfig(custom).profiles[2].power,
+        initConfig(edited).profiles[2].name,
+      ];
+    }),
+    ["游戏", null, 171, 0, "游戏"],
+  );
+  await click("go:0");
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  const flights = await p.evaluate(async () => {
+    const nav = $(".nav");
+    const first = go(5);
+    const exit = trips.map((a) => a.effect.getKeyframes().at(-1).transform);
+    const band = navMotion?.playState;
+    await new Promise((resolve) => {
+      const check = () =>
+        page === 5 ? resolve() : requestAnimationFrame(check);
+      check();
+    });
+    const arrival = trips.map((a) => a.effect.getKeyframes()[0].transform);
+    const delays = trips.map((a) => a.effect.getTiming().delay);
+    await first;
+    const shifted = Math.abs(
+      $("#selection").getBoundingClientRect().top -
+        $(".nav.active").getBoundingClientRect().top,
+    );
+    await Promise.all([go(3), go(2), go(1), go(4)]);
+    return {
+      exit,
+      arrival,
+      delays,
+      band,
+      shifted,
+      page,
+      clean: !trips.length && !$("#page").inert && nav === $(".nav"),
+    };
+  });
+  for (const positions of [flights.exit, flights.arrival]) {
+    assert.ok(
+      positions.some((s) => s.includes("translate3d(-")) &&
+        positions.some((s) => !s.includes("translate3d(-")),
+      JSON.stringify(positions),
+    );
+  }
+  assert.ok(flights.delays[1] > flights.delays[0]);
+  assert.ok(
+    flights.clean &&
+      flights.shifted < 1 &&
+      flights.page === 4 &&
+      flights.band === "running",
+    JSON.stringify(flights),
+  );
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.evaluate(() => {
+    pick(0);
+    window.cmds = [];
+  });
+  console.log(
+    "PASS: Dell G preset and firmware guard, migration, two-way flights, reduced motion, fast navigation",
   );
   await click("go:5");
   await select("theme", "light");

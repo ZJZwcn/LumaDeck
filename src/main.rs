@@ -2,6 +2,7 @@
 mod board;
 mod engine;
 mod model;
+mod window;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use board::{Board, wide};
 use model::{Config, rgb};
@@ -14,7 +15,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    platform::windows::WindowExtWindows,
+    platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
     window::WindowBuilder,
 };
 use windows_sys::Win32::{
@@ -30,13 +31,7 @@ unsafe extern "C" {
     fn keys(on: i32) -> i32;
 }
 fn html() -> String {
-    let css = include_str!("../ui/style.css").replace(
-        "../assets/back.webp",
-        &format!(
-            "data:image/webp;base64,{}",
-            STANDARD.encode(include_bytes!("../assets/back.webp"))
-        ),
-    );
+    let css = include_str!("../ui/style.css");
     let js = include_str!("../ui/app.js")
         .replace(
             "../assets/prism.webp",
@@ -98,7 +93,8 @@ fn main() {
         return;
     }
     let startup = arg("--startup");
-    let check = arg("--smoke-test");
+    let visual = arg("--visual-test");
+    let check = arg("--smoke-test") || visual;
     let lock = unsafe {
         CreateMutexW(
             ptr::null(),
@@ -119,18 +115,29 @@ fn main() {
     let proxy = el.create_proxy();
     let ui = el.create_proxy();
     let win = WindowBuilder::new()
-        .with_title("澄控 · LumaDeck")
+        .with_title(if visual {
+            "LumaDeck Material Test"
+        } else {
+            "澄控 · LumaDeck"
+        })
         .with_inner_size(LogicalSize::new(1190., 790.))
         .with_min_inner_size(LogicalSize::new(850., 600.))
-        .with_visible(!startup && !check)
+        // Leave the whole client area to Composition, including the initial WebView bounds.
+        .with_no_redirection_bitmap(true)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_visible(false)
         .build(&el)
         .unwrap();
+    let mut glass = Some(window::Material::new(&win));
+    let mut maximized = false;
     let mut ctx = WebContext::new(Some(engine::folder().join(if check {
         "Smoke"
     } else {
         "Browser"
     })));
     let view = WebViewBuilder::new_with_web_context(&mut ctx)
+        .with_transparent(true)
         .with_html(html())
         .with_navigation_handler(|s| s == "about:blank" || s.starts_with("data:text/html"))
         .with_ipc_handler(move |req| {
@@ -161,12 +168,35 @@ fn main() {
     *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(150));
     let send=|v:Value|{let _=tx.send(v);};let show=|v:Value|{let _=view.evaluate_script(&format!("window.receive?.({v})"));};
     match ev{
-        Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{if cfg.minimize{win.set_visible(false)}else{send(json!({"op":"quit"}))}},
+        Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{
+            if cfg.minimize {win.set_visible(false)} else if initialized && !check {show(json!({"type":"closeRequested"}))} else {send(json!({"op":"quit"}))}
+        },
+        Event::WindowEvent{event:WindowEvent::Resized(_),..} if initialized && !win.is_minimized()=>{
+            if win.is_maximized()!=maximized {
+                maximized=win.is_maximized();
+                show(json!({"type":"windowState","maximized":maximized}));
+            }
+        },
         Event::UserEvent(v)=>{
             if let Some(m)=v.get("fromUi"){
                 match m["op"].as_str(){
+                    Some("smoke") if visual=>{
+                        win.set_visible(true);
+                        let _=view.evaluate_script(include_str!("../tests/desktop.js"));
+                    },
+                    Some("stage") if visual=>{let _=fs::write("visual-stage.json",m.to_string());if m["name"]=="finished"{send(json!({"op":"quit"}));}},
                     Some("smoke") if check=>{let _=fs::write("lumadeck-smoke.json",m.to_string());send(json!({"op":"quit"}));},
-                    Some("ready")=>send(m.clone()),_ if check=>{},
+                    Some("ready")=>send(m.clone()),
+                    Some("material")=>{
+                        let blur = m["blur"].as_u64().unwrap_or(40).min(100) as u8;
+                        if let Some(glass) = glass.as_ref() {
+                            let material = glass.apply(&win, m["dark"]==true, m["enabled"]==true, blur);
+                            show(json!({"type":"material","kind":material,"blur":blur}));
+                        }
+                    },
+                    _ if check=>{},
+                    Some("window")=>window::command(&win,m),
+                    Some("close")=>if cfg.minimize {win.set_visible(false)} else {show(json!({"type":"closeRequested"}))},
                     Some("hide")=>win.set_visible(false),Some("quit")=>send(json!({"op":"quit"})),
                     Some("project"|"upstream"|"updates")=>{let url=match m["op"].as_str(){Some("upstream")=>"https://github.com/T-Troll/alien-tools",Some("updates")=>"https://github.com/ZJZwcn/LumaDeck/releases",_=>"https://github.com/ZJZwcn/LumaDeck"};let _=std::process::Command::new("explorer.exe").arg(url).spawn();},
                     _=>send(m.clone())
@@ -178,7 +208,12 @@ fn main() {
                         if !check && c.hotkeys!=cfg.hotkeys{let n=unsafe{keys(c.hotkeys as i32)};if n>0{show(json!({"type":"error","text":format!("有 {n} 个快捷键已被其他程序占用")}))}}
                         cfg=c;
                     }
-                    if tag=="init"{initialized=true;if startup&&!cfg.start_hidden&&!check{win.set_visible(true)}}
+                    if tag=="init"{
+                        initialized=true;
+                        maximized=win.is_maximized();
+                        show(json!({"type":"windowState","maximized":maximized}));
+                        if !check && (!startup || !cfg.start_hidden){win.set_visible(true)}
+                    }
                 }
                 if tag=="sample" && !check{
                     let ids:Vec<String>=cfg.prefs.iter().filter(|(k,p)|p.tray&&!p.hidden&&v["data"]["values"][k].is_number()).map(|(k,_)|k.clone()).collect();
@@ -200,7 +235,7 @@ fn main() {
                 }
             }
         },
-        Event::LoopDestroyed=>{if !check{unsafe{keys(0);tray_finish()}}
+        Event::LoopDestroyed=>{drop(glass.take());if !check{unsafe{keys(0);tray_finish()}}
  if let Some(t)=worker.take() && (t.is_finished()||!check){let _=t.join();}
  if restart{unsafe{windows_sys::Win32::Foundation::CloseHandle(lock as _)};let _=std::process::Command::new(std::env::current_exe().unwrap()).spawn();}},_=>{}
     }

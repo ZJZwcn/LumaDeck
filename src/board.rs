@@ -13,7 +13,7 @@ unsafe extern "C" {
     fn audio_peak() -> i32;
     fn sample_rgb(x: i32, y: i32) -> i32;
     fn system_info(a: *mut f64);
-    fn model_info(model: *mut u16, cpu: *mut u16);
+    fn model_info(model: *mut u16, cpu: *mut u16, vendor: *mut u16);
     fn process_list(buf: *mut u16, cap: i32, full: i32) -> i32;
     pub fn boost(write: i32, ac: i32, dc: i32) -> i32;
     pub fn idle_seconds() -> i32;
@@ -108,6 +108,40 @@ pub fn guard(fan: bool) -> Res<()> {
     }
     Ok(())
 }
+pub const G_MODE: i32 = 0xab;
+fn is_dell_g(vendor: &str, model: &str) -> bool {
+    let normalized = model.to_ascii_uppercase();
+    let mut words = normalized.split([' ', '-', '_']).filter(|w| !w.is_empty());
+    let first = words.next();
+    let branded = first == Some("DELL");
+    if !(vendor
+        .split_whitespace()
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("Dell"))
+        || (vendor.is_empty() && branded))
+    {
+        return false;
+    }
+    let product = if branded { words.next() } else { first };
+    matches!(product, Some("G3" | "G5" | "G7" | "G15" | "G16"))
+}
+#[test]
+fn identify_g_series() {
+    for model in [
+        "Dell G16 7630",
+        "Dell G15 Ryzen Edition",
+        "G3 3590",
+        "DELL-G5-15",
+        "G7 17 7700",
+    ] {
+        assert!(is_dell_g("Dell Inc.", model));
+    }
+    for model in ["G160", "XPS 15", "Alienware m16", "Latitude G5", "G15X", ""] {
+        assert!(!is_dell_g("Dell Inc.", model));
+    }
+    assert!(!is_dell_g("HP", "G15 7630"));
+    assert!(is_dell_g("", "Dell G16 7630"));
+}
 pub struct Board {
     pub info: Value,
     pub maps: Vec<Layout>,
@@ -116,6 +150,7 @@ pub struct Board {
     pub values: Values,
     pub ac: Option<bool>,
     pub original: Option<i32>,
+    pub g_active: bool,
     pub old_boost: Vec<i32>,
     pub last: Vec<u8>,
     pub last_light: Option<(u32, i32)>,
@@ -132,7 +167,9 @@ impl Board {
         unsafe { init_board(disks as i32) };
         let mut model = [0; 256];
         let mut cpu = [0; 256];
-        unsafe { model_info(model.as_mut_ptr(), cpu.as_mut_ptr()) };
+        let mut vendor = [0; 256];
+        unsafe { model_info(model.as_mut_ptr(), cpu.as_mut_ptr(), vendor.as_mut_ptr()) };
+        let dell_g = is_dell_g(&string(&vendor), &string(&model));
         let maps = layouts();
         let mut devs = vec![];
         for i in 0..read(1, 0) as usize {
@@ -151,7 +188,7 @@ impl Board {
             temps.push(id.clone());
             sensors.push(json!({"id":id,"name":name,"type":sid>>8}));
         }
-        let info = json!({"model":string(&model),"cpu":string(&cpu),"devices":devs,"modes":modes,"fans":fans,"sensors":sensors,"admin":read(4,0)>0,"firmware":read(0,0)==1,"gmode":read(8,0)==1,"tccMax":read(16,0),"offset":read(17,0),"startup":unsafe{autostart(-1)}==1,"maxrpm":(0..fans).map(|i|read(11,i)).collect::<Vec<_>>()});
+        let info = json!({"model":string(&model),"dellG":dell_g,"cpu":string(&cpu),"devices":devs,"modes":modes,"fans":fans,"sensors":sensors,"admin":read(4,0)>0,"firmware":read(0,0)==1,"gmode":read(8,0)==1,"tccMax":read(16,0),"offset":read(17,0),"startup":unsafe{autostart(-1)}==1,"maxrpm":(0..fans).map(|i|read(11,i)).collect::<Vec<_>>()});
         Self {
             info,
             maps,
@@ -160,6 +197,7 @@ impl Board {
             values: Values::new(),
             ac: None,
             original: None,
+            g_active: false,
             old_boost: vec![],
             last: vec![],
             last_light: None,
@@ -232,13 +270,8 @@ impl Board {
     }
     pub fn mode(&mut self, n: i32) -> Res<()> {
         guard(true)?;
-        if !(self.modes.contains(&n) || n == 171 && read(8, 0) == 1) {
-            return Err("固件没有报告此模式".into());
-        }
         let now = read(7, 0);
-        if now < 0 || !(self.modes.contains(&now) || now == 171 && read(8, 0) == 1) {
-            return Err("无法记录原电源模式，已取消".into());
-        }
+        validate_switch(&self.modes, read(8, 0) == 1, self.ac, now, n, self.original)?;
         if self.original.is_none() {
             self.old_boost = (0..self.fans).map(|i| read(12, i)).collect();
             if now == 0 && self.old_boost.iter().any(|n| !(0..=150).contains(n)) {
@@ -249,25 +282,17 @@ impl Board {
         if now != n {
             Self::set_mode(n)?;
         }
+        self.g_active = n == G_MODE;
         self.last.clear();
         Ok(())
     }
     fn set_mode(n: i32) -> Res<()> {
-        if n == 171 {
-            write(1, 0, 1)?
-        } else {
-            if read(7, 0) == 171 {
-                write(1, 0, 0)?
-            }
-            write(0, 0, n)?
-        }
-        for _ in 0..5 {
-            if read(7, 0) == n {
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(80))
-        }
-        Err("未能回读确认电源模式".into())
+        switch_and_confirm(
+            n,
+            || read(7, 0),
+            |op, value| write(op, 0, value),
+            || std::thread::sleep(std::time::Duration::from_millis(80)),
+        )
     }
     pub fn restore(&mut self) -> Res<()> {
         if let Some(n) = self.original {
@@ -278,6 +303,7 @@ impl Board {
                 }
             }
             self.original = None;
+            self.g_active = false;
             self.last.clear();
         }
         Ok(())
@@ -411,4 +437,82 @@ impl Board {
         self.last_light = Some((l.device, br));
         Ok(())
     }
+}
+
+// Model branding does not imply firmware support. Only recorded, restorable modes can be taken over.
+fn validate_switch(
+    modes: &[i32],
+    supported: bool,
+    ac: Option<bool>,
+    current: i32,
+    requested: i32,
+    original: Option<i32>,
+) -> Res<()> {
+    if requested == G_MODE {
+        if !supported {
+            return Err("固件没有提供 G 模式".into());
+        }
+        if ac != Some(true) {
+            return Err("请接通电源后再开启 G 模式".into());
+        }
+    } else if !modes.contains(&requested) {
+        return Err("固件没有报告此模式".into());
+    }
+    if current == G_MODE {
+        if original.is_none() || !supported {
+            return Err("G 模式已由其他方式开启，请先用原来的方式退出，再由澄控接管".into());
+        }
+    } else if current < 0 || !modes.contains(&current) {
+        return Err("无法记录原电源模式，已取消".into());
+    }
+    Ok(())
+}
+fn switch_and_confirm(
+    n: i32,
+    mut read_power: impl FnMut() -> i32,
+    mut set: impl FnMut(i32, i32) -> Res<()>,
+    mut wait: impl FnMut(),
+) -> Res<()> {
+    if n == G_MODE {
+        set(1, 1)?;
+    } else {
+        if read_power() == G_MODE {
+            set(1, 0)?;
+        }
+        set(0, n)?;
+    }
+    for _ in 0..5 {
+        if read_power() == n {
+            return Ok(());
+        }
+        wait();
+    }
+    Err("未能回读确认电源模式".into())
+}
+#[test]
+fn gmode_requires_supported_firmware_ac_and_restorable_state() {
+    let can = |supported, ac, now, prior| {
+        validate_switch(&[0, 161, G_MODE], supported, ac, now, G_MODE, prior).is_ok()
+    };
+    assert!(can(true, Some(true), 161, None));
+    assert!(!can(false, Some(true), 161, None));
+    assert!(!can(true, Some(false), 161, None));
+    assert!(!can(true, None, 161, None));
+    assert!(!can(true, Some(true), -1, None));
+    assert!(!can(true, Some(true), G_MODE, None));
+    assert!(can(true, Some(true), G_MODE, Some(161)));
+}
+#[test]
+fn gmode_confirms_then_exits_before_restoring_firmware() {
+    let mut calls = vec![];
+    let mut set = |op, value| {
+        calls.push((op, value));
+        Ok(())
+    };
+    let mut reads = [-1, 161, G_MODE, G_MODE, 161].into_iter();
+    let mut read = || reads.next().unwrap();
+    switch_and_confirm(G_MODE, &mut read, &mut set, || {}).unwrap();
+    switch_and_confirm(161, &mut read, &mut set, || {}).unwrap();
+    assert_eq!(calls, [(1, 1), (1, 0), (0, 161)]);
+    assert!(switch_and_confirm(G_MODE, || -1, |_, _| Ok(()), || {}).is_err());
 }

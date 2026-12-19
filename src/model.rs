@@ -181,6 +181,8 @@ pub struct Config {
     pub interval: u64,
     pub theme: String,
     pub solid: bool,
+    #[serde(default = "default_blur")]
+    pub glass_blur: u8,
     pub minimize: bool,
     pub start_hidden: bool,
     pub disks: bool,
@@ -195,8 +197,14 @@ pub struct Config {
     pub numblink: bool,
     pub auto_update: bool,
 }
+fn default_blur() -> u8 {
+    40
+}
 impl Config {
     pub fn check(&self) -> Result<(), String> {
+        if self.glass_blur > 100 {
+            return Err("背景模糊程度应在 0 到 100 之间".into());
+        }
         if !(500..=10000).contains(&self.interval)
             || self.profiles.is_empty()
             || self.profiles.len() > 40
@@ -230,6 +238,9 @@ impl Config {
             .enumerate()
             .skip(1)
             .filter(|(_, p)| {
+                if p.power == Some(crate::board::G_MODE as u8) && ac != Some(true) {
+                    return false;
+                }
                 let source = match p.source.as_str() {
                     "ac" => ac == Some(true),
                     "dc" => ac == Some(false),
@@ -452,6 +463,21 @@ impl Light {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn glass_preference_migrates_and_preserves_zero() {
+        let mut c: Config = serde_json::from_str(
+            r#"{"theme":"light","interval":1500,"profiles":[{"name":"工作","light":null,"curves":[],"power":null,"apps":"","source":"","priority":false,"foreground":false,"shortcut":0}]}"#,
+        )
+        .unwrap();
+        assert_eq!(c.glass_blur, 40);
+        c.glass_blur = 0;
+        c.check().unwrap();
+        let imported: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert_eq!(imported.glass_blur, 0);
+        assert_eq!(imported.profiles[0].name, "工作");
+        c.glass_blur = 101;
+        assert!(c.check().is_err());
+    }
     fn curve(id: &str) -> Curve {
         Curve {
             fan: 0,

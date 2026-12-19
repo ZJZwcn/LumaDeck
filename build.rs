@@ -14,9 +14,30 @@ fn main() {
         .file("vendor/AlienRGB_SDK/AlienRGB_SDK.cpp")
         .file("native/bridge.cpp")
         .compile("alien");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++20")
+        .flag("/EHsc")
+        .flag("/utf-8")
+        .file("native/glass.cpp")
+        .compile("glass");
     for lib in [
-        "ole32", "oleaut32", "wbemuuid", "hid", "setupapi", "advapi32", "shell32", "user32",
-        "gdi32", "pdh", "powrprof", "uuid", "comctl32",
+        "windowsapp",
+        "coremessaging",
+        "d2d1",
+        "ole32",
+        "oleaut32",
+        "wbemuuid",
+        "hid",
+        "setupapi",
+        "advapi32",
+        "shell32",
+        "user32",
+        "gdi32",
+        "pdh",
+        "powrprof",
+        "uuid",
+        "comctl32",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

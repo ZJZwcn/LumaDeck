@@ -163,16 +163,19 @@ function defaults() {
       .filter((i) => i >= 0);
     if (matches.length === 1) i = matches[0];
   }
-  const p = ["日常", "专注", "游戏"].map((name, n) => {
-    const x = newProfile(name, i);
-    if (x.light && n) {
-      x.light.zones[0].effect = n === 1 ? "static" : "grid";
-      x.light.zones[0].a = n === 1 ? "#9bdbff" : "#fa72ae";
-      x.light.brightness = n === 1 ? 36 : 88;
-    }
-    x.shortcut = n;
-    return x;
-  });
+  const p = ["日常", "专注", info.dellG ? "Dell G 模式" : "游戏"].map(
+    (name, n) => {
+      const x = newProfile(name, i);
+      if (x.light && n) {
+        x.light.zones[0].effect = n === 1 ? "static" : "grid";
+        x.light.zones[0].a = n === 1 ? "#9bdbff" : "#fa72ae";
+        x.light.brightness = n === 1 ? 36 : 88;
+      }
+      if (info.dellG && n === 2) x.power = 171;
+      x.shortcut = n;
+      return x;
+    },
+  );
   return {
     profiles: p,
     active: 0,
@@ -180,6 +183,7 @@ function defaults() {
     theme: "dark",
     interval: 1500,
     solid: false,
+    glass_blur: DEFAULT_BLUR,
     minimize: false,
     start_hidden: false,
     disks: false,
@@ -268,13 +272,58 @@ const mode = (n) =>
     : n === 0
       ? "手动曲线"
       : n === 171
-        ? "G 模式"
+        ? info.dellG
+          ? "Dell G 模式"
+          : "G 模式"
         : cfg.mode_names[n] ||
           `固件模式 ${info.modes.indexOf(n) + 1} · 0x${n.toString(16).toUpperCase()}`;
 function modeOptions() {
   return Object.fromEntries(
-    [...info.modes, ...(info.gmode ? [171] : [])].map((n) => [n, mode(n)]),
+    [
+      ...info.modes.filter((n) => n !== 171),
+      ...(info.gmode || info.dellG || profile().power === 171 ? [171] : []),
+    ].map((n) => [n, mode(n)]),
   );
+}
+function gReason() {
+  if (!info.admin) return "请退出澄控，再右键选择“以管理员身份运行”。";
+  if (!info.firmware || !info.gmode) return "当前固件没有提供 G 模式。";
+  if (live.ac !== true) return "请接通电源后再开启。";
+  if (live.power === 171 && !state.power)
+    return "已由其他方式开启，请先用原来的方式退出。";
+  if (live.power !== 171 && !info.modes.includes(live.power))
+    return "暂时读不到原档位，请稍后再试。";
+  if (live.conflicts?.length)
+    return "请先退出其他控制程序：" + live.conflicts.join("、");
+  return "";
+}
+function initConfig(saved) {
+  const fresh = defaults();
+  if (!saved) return fresh;
+  if (info.dellG && saved.profiles[2]?.name === "游戏") {
+    const old = { ...fresh.profiles[2], name: "游戏", power: null };
+    // Only migrate the unmodified factory preset in the editor; saving stays explicit.
+    const pristine = (actual, expected) => {
+      if (actual === expected) return true;
+      if (
+        !actual ||
+        !expected ||
+        typeof actual !== "object" ||
+        typeof expected !== "object"
+      )
+        return false;
+      const keys = Object.keys(expected);
+      return (
+        keys.length === Object.keys(actual).length &&
+        keys.every((key) => pristine(actual[key], expected[key]))
+      );
+    };
+    if (old.light) old.light.custom = null;
+    const candidate = structuredClone(saved.profiles[2]);
+    if (candidate.light) candidate.light.custom ??= null;
+    if (pristine(candidate, old)) saved.profiles[2] = fresh.profiles[2];
+  }
+  return saved;
 }
 function pretty(id) {
   const n = live.values[id];
@@ -296,12 +345,216 @@ function modal(heading, text, action, yes = "确认应用") {
 function changed() {
   dirty = true;
   const b = $('[data-act="save"] span');
-  if (b) b.textContent = "保存更改";
+  if (b) {
+    b.textContent = "保存更改";
+    b.parentElement.title = "保存更改";
+  }
 }
-function go(n) {
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let navMotion,
+  trips = [],
+  route = 0,
+  destination = null;
+function positionSelection(animate = false) {
+  const band = $("#selection");
+  if (!band) return;
+  const selected = destination ?? page;
+  const items = $$(".nav");
+  items.forEach((el, i) => {
+    el.classList.toggle("active", i === selected);
+    if (i === selected) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
+  });
+  const button = items[selected];
+  const y = button.offsetTop;
+  if (band.dataset.y === String(y) && !animate) return;
+  const prior = band.getBoundingClientRect().top;
+  navMotion?.cancel();
+  band.dataset.y = y;
+  band.style.transform = `translateY(${y}px)`;
+  const dy = prior - band.getBoundingClientRect().top;
+  if (!dy || !animate || reducedMotion.matches) return;
+  const rebound = Math.sign(dy) * Math.min(7, Math.abs(dy) * 0.08);
+  const frame = (delta, scaleX, scaleY, offset, easing) => ({
+    transform: `translateY(${y + delta}px) scale(${scaleX},${scaleY})`,
+    offset,
+    easing,
+  });
+  navMotion = band.animate(
+    [
+      frame(dy, 1, 1, 0, "cubic-bezier(.4,0,.7,.5)"),
+      frame(dy * 0.48, 0.95, 1.26, 0.24, "cubic-bezier(.15,.75,.28,1)"),
+      frame(-rebound, 1.035, 0.91, 0.59, "ease-in-out"),
+      frame(rebound * 0.32, 0.99, 1.04, 0.82, "ease-out"),
+      frame(0, 1, 1, 1, "linear"),
+    ],
+    { duration: 430 },
+  );
+  button
+    .querySelector("svg")
+    ?.animate(
+      [
+        { transform: "scale(.8)" },
+        { transform: "scale(1.2) rotate(-7deg)", offset: 0.54 },
+        { transform: "none" },
+      ],
+      { duration: 350, easing: "ease-out" },
+    );
+}
+function sidebar() {
+  if (!$("#selection")) {
+    const nav = (p, i) => btn("go:" + i, p[0], p[1], "nav");
+    $("#sidebar").innerHTML =
+      `<div id="selection" aria-hidden="true"></div><div class="brand"><img src="../assets/mark.png" alt=""><div><b>澄控</b><small>LumaDeck</small></div></div><nav>${pages.slice(0, 5).map(nav).join("")}</nav><div class="foot"><nav>${nav(pages[5], 5)}${nav(pages[6], 6)}</nav><div class="status" id="status"></div></div>`;
+    const sizes = new ResizeObserver(() => positionSelection());
+    $$("aside,.foot,.brand,aside nav").forEach((el) => sizes.observe(el));
+  }
+  positionSelection();
+}
+function fly(entering) {
+  const bounds = $("main").getBoundingClientRect();
+  const groups = [...$("#page > .stack").children].flatMap((el) =>
+    el.matches(".split,.duo,.metric-grid") ? [...el.children] : [el],
+  );
+  const parts = groups
+    .map((el) => ({ el, r: el.getBoundingClientRect() }))
+    .filter(
+      ({ r }) => r.height && r.bottom > bounds.top && r.top < bounds.bottom,
+    );
+  const first = Math.random() < 0.5 ? -1 : 1;
+  trips = parts.map(({ el, r }, i) => {
+    // Use both edges even on two-panel pages. Vary the direction on each trip.
+    const side =
+      i === 0 ? first : i === 1 ? -first : Math.random() < 0.5 ? -1 : 1;
+    const x =
+      side < 0 ? bounds.left - r.right - 28 : bounds.right - r.left + 28;
+    const edge = `translate3d(${x}px,${Math.random() * 30 - 15}px,0) rotate(${side * 2}deg) scale(.87)`;
+    const rest = "translate3d(0,0,0) scale(1)";
+    const frames = entering
+      ? [
+          {
+            transform: edge,
+            opacity: 0,
+            easing: "cubic-bezier(.16,.78,.26,1)",
+          },
+          {
+            transform: `translateX(${-side * 9}px) scale(1.012)`,
+            opacity: 1,
+            offset: 0.68,
+            easing: "ease-in-out",
+          },
+          {
+            transform: `translateX(${side * 2}px) scale(.997)`,
+            offset: 0.88,
+            easing: "ease-out",
+          },
+          { transform: rest, opacity: 1 },
+        ]
+      : [
+          { transform: rest, opacity: 1, easing: "ease-out" },
+          {
+            transform: `translateX(${-side * 4}px) scale(.975)`,
+            offset: 0.22,
+            opacity: 1,
+            easing: "cubic-bezier(.54,.05,.73,.45)",
+          },
+          { transform: edge, opacity: 0 },
+        ];
+    return el.animate(frames, {
+      duration: entering ? 415 : 190,
+      delay: Math.min(i, 6) * (entering ? 28 : 9),
+      fill: "both",
+    });
+  });
+  return Promise.allSettled(trips.map((animation) => animation.finished));
+}
+function endFlight() {
+  trips.forEach((a) => a.cancel());
+  trips = [];
+  $("#page").inert = false;
+  $("main").classList.remove("switching");
+}
+async function go(n) {
+  if (!pages[n] || destination === n) return;
+  const id = ++route;
+  const moving = page !== n && !reducedMotion.matches && !document.hidden;
+  const interrupted = trips.length > 0;
+  endFlight();
+  destination = n;
+  positionSelection(moving);
+  if (moving) {
+    $("main").classList.add("switching");
+    if ($("#page").contains(document.activeElement))
+      $(".nav.active").focus({ preventScroll: true });
+    $("#page").inert = true;
+    if (!interrupted) await fly(false);
+    if (id !== route) return;
+    trips.forEach((a) => a.cancel());
+  }
   page = n;
+  destination = null;
   render();
   $("main").scrollTop = 0;
+  if (moving && !reducedMotion.matches) await fly(true);
+  if (id === route) endFlight();
+}
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) {
+    navMotion?.cancel();
+    trips.forEach((a) => a.finish());
+  }
+});
+const DEFAULT_BLUR = 40;
+const reducedGlass = matchMedia("(prefers-reduced-transparency: reduce)");
+let maximized = false,
+  materialKey = "";
+function updateGlass() {
+  const root = document.documentElement;
+  const solid = cfg.solid || reducedGlass.matches;
+  const value = cfg.glass_blur ?? DEFAULT_BLUR;
+  root.classList.toggle("solid", solid);
+  root.style.setProperty("--frost", `${value * 0.12}px`);
+  const slider = $("#glassBlur");
+  if (slider) {
+    slider.disabled = solid;
+    slider.value = value;
+    slider.style.setProperty("--level", value + "%");
+    slider.setAttribute("aria-valuetext", value + "%");
+    $("#blurValue").textContent = value + "%";
+    $('[data-act="resetBlur"]').disabled = solid || value === DEFAULT_BLUR;
+    $("#blurHint").textContent = reducedGlass.matches
+      ? "系统已减少透明效果"
+      : cfg.solid
+        ? "关闭下方的“减少透明效果”即可调节"
+        : root.dataset.material === "system"
+          ? "当前由 Windows 调节模糊"
+          : root.dataset.material === "solid"
+            ? "当前系统不支持背景模糊"
+            : "拖动预览窗后景物，保存后记住";
+  }
+  const dark = root.dataset.theme !== "light";
+  const enabled = !solid;
+  const key = `${dark}:${enabled}:${value}:${devicePixelRatio}`;
+  if (materialKey !== key) {
+    materialKey = key;
+    send("material", { dark, enabled, blur: value });
+  }
+}
+function glassSettings() {
+  return `<div class="line glass-setting"><div class="between"><label for="glassBlur"><strong>背景模糊程度</strong></label><div class="row"><output id="blurValue" for="glassBlur"></output>${btn("resetBlur", "恢复默认", "", "plain text")}</div></div>
+  <input type="range" min="0" max="100" step="1" id="glassBlur" data-val="glass_blur" aria-describedby="blurHint">
+  <div class="between"><small>清晰</small><small id="blurHint"></small><small>柔和</small></div></div>`;
+}
+function frameButton(act, label, glyph) {
+  return `<button type="button" class="plain frame-button" data-act="${act}" aria-label="${label}" title="${label}">${icon(glyph)}</button>`;
+}
+function syncFrame() {
+  document.documentElement.classList.toggle("maximized", maximized);
+  const toggle = $('[data-act="maximize"]');
+  if (!toggle) return;
+  toggle.title = maximized ? "还原窗口" : "最大化";
+  toggle.setAttribute("aria-label", toggle.title);
+  toggle.innerHTML = icon(maximized ? "copy-simple" : "square");
 }
 function applyTheme() {
   document.documentElement.dataset.theme =
@@ -310,7 +563,7 @@ function applyTheme() {
         ? "light"
         : "dark"
       : cfg.theme;
-  document.documentElement.classList.toggle("solid", cfg.solid);
+  updateGlass();
 }
 function active() {
   return state.light || state.power || state.auto;
@@ -318,23 +571,20 @@ function active() {
 function status() {
   const el = $("#status");
   if (!el) return;
-  el.innerHTML = `<div class="row"><i class="dot ${state.paused ? "stopped" : ""}"></i>${state.paused ? "采样已暂停" : active() ? "控制中" : "只读监测"}</div><small>${state.auto ? "自动匹配方案" : state.manual ? "风扇曲线生效中" : state.light ? "灯效已发送" : state.power ? "电源模式已接管" : info.admin ? "管理员权限" : "普通用户权限"}</small>${active() ? btn("stop", "停止控制", "stop", "mini") : ""}`;
+  el.innerHTML = `<div class="row"><i class="dot ${state.paused ? "stopped" : ""}"></i>${state.paused ? "采样已暂停" : active() ? "控制中" : "只读监测"}</div><small>${state.auto ? "自动匹配方案" : state.gActive ? mode(171) + "已开启" : state.manual ? "风扇曲线生效中" : state.light ? "灯效已发送" : state.power ? "电源模式已接管" : info.admin ? "管理员权限" : "普通用户权限"}</small>${active() ? btn("stop", "停止控制", "stop", "mini") : ""}`;
 }
 function render() {
   if (!cfg) return;
   applyTheme();
-  const nav = (p, i) =>
-    btn("go:" + i, p[0], p[1], "nav" + (page === i ? " active" : ""));
-  $("#sidebar").innerHTML =
-    `<div class="brand"><img src="../assets/mark.png" alt=""><div><b>澄控</b><small>LumaDeck</small></div></div><nav>${pages.slice(0, 5).map(nav).join("")}</nav><div class="foot"><nav>${nav(pages[5], 5)}${nav(pages[6], 6)}</nav><div class="status" id="status"></div></div>`;
+  sidebar();
   $("#top").innerHTML =
-    `<h1>${pages[page][0]}</h1><div class="row"><span class="meta optional">${icon("stack")}编辑方案</span>${sel(
+    `<h1>${pages[page][0]}</h1><div class="row toolbar"><span class="meta optional">${icon("stack")}编辑方案</span>${sel(
       "active",
       cfg.profiles.map((p) => p.name),
       cfg.active,
-    )}${btn("save", dirty ? "保存更改" : "保存方案", "floppy-disk", "optional")}${btn("hide", "", "minus", "circle")}</div>`;
-  $('[data-act="hide"]').title = "隐藏到系统托盘";
-  $('[data-act="hide"]').setAttribute("aria-label", "隐藏到系统托盘");
+    )}${btn("save", dirty ? "保存更改" : page === 5 ? "保存设置" : "保存方案", "floppy-disk", "save-top")}</div>
+    <div role="group" aria-label="窗口控制" class="frame-controls">${frameButton("minimize", "最小化", "minus")}${frameButton("maximize", "最大化", "square")}${frameButton("close", "关闭窗口", "x")}</div>`;
+  syncFrame();
   status();
   $("#page").innerHTML = [
     overview,
@@ -345,6 +595,7 @@ function render() {
     settings,
     guide,
   ][page]();
+  if (page === 5) updateGlass();
   update();
 }
 function chart(canvas, data, color, zero = 100) {
@@ -542,7 +793,7 @@ function cooling() {
     "能效提升（保底）",
   ];
   return `<div class="stack">${!info.firmware ? notice(info.admin ? "固件未返回兼容接口，仍可调整 Windows 睿频策略。" : "读取温度、转速和固件档位需要管理员权限。请先退出澄控，右键程序选择“以管理员身份运行”。", true) : ""}
-<div class="split"><div class="card stack">${title("电源模式", `<span class="meta" id="modeNow"></span>`)}${field("随方案使用的模式", sel("power", { none: "保持原模式", ...modeOptions() }, p.power ?? "none"))}${p.power > 0 && p.power !== 171 ? field("为这个模式起个名字", input("modeName", cfg.mode_names[p.power] || "", "text", 'maxlength="24" placeholder="例如：均衡"')) : ""}<p>${p.power === 0 ? "风扇在固件基础转速之上增压，不能直接设定转速。每个风扇至少需要一条曲线。" : p.power === 171 ? "G 模式会提高功耗和风扇噪声，适合短时高负载。" : "不同机型的档位定义不同，选择固件模式会交给电脑自动调节风扇。"}</p><div class="actions">${btn("stop", "恢复原模式", "arrow-counter-clockwise", "", !state.power)}${btn("fan", "应用散热设置", "check", "primary", !info.firmware || p.power === null)}</div></div><div class="card">${title("实时转速")}<div id="fanbrief"></div></div></div><div id="blocker">${conflict(true)}</div>
+<div class="split"><div class="card stack">${title("电源模式", `<span class="meta" id="modeNow"></span>`)}${field("随方案使用的模式", sel("power", { none: "保持原模式", ...modeOptions() }, p.power ?? "none"))}${p.power > 0 && p.power !== 171 ? field("为这个模式起个名字", input("modeName", cfg.mode_names[p.power] || "", "text", 'maxlength="24" placeholder="例如：均衡"')) : ""}<p>${p.power === 0 ? "风扇在固件基础转速之上增压，不能直接设定转速。每个风扇至少需要一条曲线。" : p.power === 171 ? "接通电源后由固件提升散热与性能，风扇可能变响。手动曲线会暂停，拔掉电源时恢复原档位。" : "不同机型的档位定义不同，选择固件模式会交给电脑自动调节风扇。"}</p>${p.power === 171 ? `<p class="warm" id="gHint" aria-live="polite"></p>` : ""}<div class="actions">${btn("stop", "恢复原模式", "arrow-counter-clockwise", "", !state.power)}${btn("fan", p.power === 171 ? "开启" + mode(171) : "应用散热设置", "check", "primary", !info.firmware || p.power === null)}</div></div><div class="card">${title("实时转速")}<div id="fanbrief"></div></div></div><div id="blocker">${conflict(true)}</div>
 ${
   has
     ? `<div class="card stack">${title("风扇曲线", btn("clearFan", "清除此风扇的曲线", "trash", "mini"))}<div class="fields">${field(
@@ -747,10 +998,10 @@ function profiles() {
   }<div class="actions">${btn("save", "保存方案", "floppy-disk")}${btn("apply", "应用当前方案", "play", "primary")}</div></div></div>${notice("自动切换只在本次运行期间生效。启用后将按应用和电源条件切换已保存的方案，保存更改会暂停自动切换。")}</div>`;
 }
 function settings() {
-  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}${info.devices.map((d) => line(d.name || "灯光设备", `<span class="pill">${layouts.filter((l) => l.device === d.id).length} 组布局</span>`, `VID ${(d.id >>> 16).toString(16).toUpperCase()} · PID ${(d.id & 65535).toString(16).toUpperCase()} · API ${d.api}`)).join("") || "<p>没有检测到兼容的灯光设备。</p>"}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between">${btn("quit", "完全退出", "power")}${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
+  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}${info.devices.map((d) => line(d.name || "灯光设备", `<span class="pill">${layouts.filter((l) => l.device === d.id).length} 组布局</span>`, `VID ${(d.id >>> 16).toString(16).toUpperCase()} · PID ${(d.id & 65535).toString(16).toUpperCase()} · API ${d.api}`)).join("") || "<p>没有检测到兼容的灯光设备。</p>"}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
 }
 function guide() {
-  return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.0</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
+  return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.2</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
     [
       "我可以只看数据吗？",
       "可以。启动时只读取数据，无需先退出旧版程序。开始控制前，请从托盘退出旧版灯光和风扇工具。",
@@ -773,7 +1024,7 @@ function guide() {
     ],
     [
       "快捷键怎么用？",
-      "在偏好设置里启用并保存。Ctrl + Shift + 数字切换方案，0 回到默认；Ctrl + Alt + 数字选择电源模式。Ctrl + Shift + F9 / F10 / F11 / F12 分别控制自动切换、动态效果、调暗和开关灯。Ctrl + Shift + 加减号调亮度。F17 切换 G 模式，F18 循环切换亮度。",
+      `在偏好设置里启用并保存。Ctrl + Shift + 数字切换方案，0 回到默认；Ctrl + Alt + 数字选择电源模式。Ctrl + Shift + F9 / F10 / F11 / F12 分别控制自动切换、动态效果、调暗和开关灯。Ctrl + Shift + 加减号调亮度。F17 切换由澄控接管的${mode(171)}，F18 循环切换亮度。`,
     ],
   ]
     .map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`)
@@ -800,6 +1051,12 @@ function update() {
   for (const el of $$("#powerbrief,#modeNow"))
     el.textContent =
       live.power >= 0 ? "当前：" + mode(live.power) : "未读取到固件模式";
+  if ($("#gHint")) {
+    const reason = gReason();
+    $("#gHint").textContent = reason;
+    $("#gHint").hidden = !reason;
+    $('[data-act="fan"]').disabled = !!reason || !!state.gActive;
+  }
   if ($("#sensors")) table();
   if ($("#tempNow"))
     $("#tempNow").textContent =
@@ -825,6 +1082,11 @@ function change(el) {
     ["interval", "dim_idle", "l.hardware", "p.shortcut"].includes(k)
   )
     v = Number(v);
+  if (k === "glass_blur") {
+    cfg.glass_blur = v;
+    changed();
+    return updateGlass();
+  }
   const p = profile();
   if (k === "mapDevice" || k === "ledId" || k === "ledName") return;
   if (k.startsWith("map.")) {
@@ -922,6 +1184,15 @@ function action(key) {
     l = light(),
     val = (id) => +document.querySelector(`[data-val="${id}"]`).value;
   switch (act) {
+    case "minimize":
+    case "maximize":
+      return send("window", { action: act });
+    case "close":
+      return send("close");
+    case "resetBlur":
+      cfg.glass_blur = DEFAULT_BLUR;
+      changed();
+      return updateGlass();
     case "go":
       return go(i);
     case "save":
@@ -1124,6 +1395,15 @@ function action(key) {
     case "fan": {
       const needsFan = act === "fan" || (act === "apply" && p.power !== null),
         needsLight = act === "lights" || (act === "apply" && !!l);
+      if (needsFan && p.power === 171 && gReason())
+        return toast(mode(171) + "：" + gReason(), true);
+      if (!needsFan && !needsLight && state.gActive)
+        return modal(
+          "退出 G 模式？",
+          "将停止当前控制并恢复原先的档位。",
+          () => send("stop"),
+          "恢复原模式",
+        );
       if (!needsFan && !needsLight)
         return toast("请先选择灯光设备或电源模式。", true);
       if (needsLight && !info.devices.some((d) => d.id === l?.device))
@@ -1234,12 +1514,25 @@ function action(key) {
 }
 window.receive = (m) => {
   switch (m.type) {
+    case "material":
+      document.documentElement.dataset.material = m.kind;
+      if (cfg) updateGlass();
+      break;
+    case "windowState":
+      maximized = m.maximized;
+      syncFrame();
+      break;
+    case "closeRequested":
+      if ($("#dialog").open) $("#dialog").close();
+      if (cfg) action("quit");
+      else send("quit");
+      break;
     case "init":
       info = m.info;
       layouts = m.layouts;
       layoutPreview =
         layouts.find((l) => l.model.includes("G16 7630")) || layouts[0];
-      cfg = m.config || defaults();
+      cfg = initConfig(m.config);
       render();
       break;
     case "sample":
@@ -1256,6 +1549,11 @@ window.receive = (m) => {
         requestAnimationFrame(() =>
           send("smoke", {
             title: $("#top h1")?.textContent,
+            material: document.documentElement.dataset.material,
+            dellG: info.dellG,
+            gProfile: cfg.profiles.find((p) => p.power === 171)?.name,
+            controls: $$(".frame-button").length,
+            blur: cfg.glass_blur ?? DEFAULT_BLUR,
             metrics: $$("[data-read]").length,
             model: !!info.model,
             keys: $$("[data-led]").length,
@@ -1402,4 +1700,49 @@ function deviceName(d) {
 }
 let mappingOpen = false;
 
+window.addEventListener("resize", () => {
+  if (cfg) updateGlass();
+});
+matchMedia("(prefers-color-scheme:light)").addEventListener("change", () => {
+  if (cfg?.theme === "system") applyTheme();
+});
+reducedGlass.addEventListener("change", () => {
+  if (cfg) updateGlass();
+});
+$("#edges").innerHTML = ["n", "ne", "e", "se", "s", "sw", "w", "nw"]
+  .map((edge) => `<i data-edge="${edge}" style="cursor:${edge}-resize"></i>`)
+  .join("");
+const canDrag = (target) =>
+  target.closest("#top, .brand") &&
+  !target.closest("button,select,input,label,a,.toolbar,.frame-controls");
+let windowDrag;
+document.addEventListener("pointerdown", (e) => {
+  windowDrag = null;
+  if (e.button !== 0 || !e.isPrimary || $("#dialog").open) return;
+  if (e.target.dataset.edge && !maximized) {
+    e.preventDefault();
+    return send("window", { action: "resize", edge: e.target.dataset.edge });
+  }
+  if (canDrag(e.target)) {
+    windowDrag = [e.screenX, e.screenY];
+    e.target.setPointerCapture(e.pointerId);
+  }
+});
+document.addEventListener("pointermove", (e) => {
+  if (!windowDrag || !(e.buttons & 1)) return;
+  if (Math.hypot(e.screenX - windowDrag[0], e.screenY - windowDrag[1]) < 3)
+    return;
+  windowDrag = null;
+  if (e.target.hasPointerCapture(e.pointerId))
+    e.target.releasePointerCapture(e.pointerId);
+  send("window", { action: "drag" });
+});
+for (const event of ["pointerup", "pointercancel", "blur"])
+  window.addEventListener(event, () => {
+    windowDrag = null;
+  });
+document.addEventListener("dblclick", (e) => {
+  if (e.button === 0 && canDrag(e.target))
+    send("window", { action: "maximize" });
+});
 send("ready");

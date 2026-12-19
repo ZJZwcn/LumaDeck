@@ -109,7 +109,7 @@ impl Session {
         self.send(json!({"type":"error","text":s}))
     }
     fn state(&self) {
-        self.send(json!({"type":"state","auto":self.auto,"calibrating":self.calibration.is_some(),"applied":self.applied,"light":self.light.is_some(),"manual":!self.curves.is_empty(),"power":self.board.original.is_some(),"paused":self.paused,"off":self.off,"dim":self.dim,"frozen":self.frozen}))
+        self.send(json!({"type":"state","auto":self.auto,"calibrating":self.calibration.is_some(),"applied":self.applied,"light":self.light.is_some(),"manual":!self.curves.is_empty(),"gActive":self.board.g_active,"power":self.board.original.is_some(),"paused":self.paused,"off":self.off,"dim":self.dim,"frozen":self.frozen}))
     }
     fn status(&self) {
         self.send(json!({"type":"sample","data":self.data,"range":self.range}))
@@ -134,7 +134,7 @@ impl Session {
     }
     fn fan(&mut self, power: u8, curves: &[Curve]) -> Res<()> {
         self.board.sample();
-        if self.board.ac == Some(false) && self.config.pause_dc {
+        if i32::from(power) != G_MODE && self.board.ac == Some(false) && self.config.pause_dc {
             return Err("已设置电池供电时暂停风扇控制".into());
         }
         if power == 0 {
@@ -189,6 +189,14 @@ impl Session {
     fn activate(&mut self, i: usize) -> Res<()> {
         let p = self.config.profiles.get(i).ok_or("方案不存在")?.clone();
         if p.light.is_none() && p.power.is_none() {
+            if self.board.g_active || (self.auto && i == 0) {
+                self.board.restore()?;
+                self.light = None;
+                self.curves.clear();
+                self.applied = Some(i);
+                self.state();
+                return Ok(());
+            }
             return Err("请先为该方案选择灯光或电源设置".into());
         }
         if p.light.is_some() {
@@ -251,7 +259,7 @@ impl Session {
             self.poll = now
                 + Duration::from_millis(if self.calibration.is_some() {
                     1000
-                } else if self.curves.is_empty() {
+                } else if self.curves.is_empty() && !self.board.g_active {
                     self.config.interval.clamp(500, 10000)
                 } else {
                     self.config.interval.clamp(500, 1500)
@@ -266,7 +274,12 @@ impl Session {
             }
             if self.board.original.is_some() {
                 guard(true)?;
-                if self.config.pause_dc && self.board.ac == Some(false) {
+                if self.board.g_active && self.board.ac != Some(true) {
+                    self.stop()?;
+                    self.note("未检测到外接电源，已退出 G 模式并恢复原档位");
+                } else if self.board.g_active && self.data["power"] != G_MODE {
+                    return Err("G 模式状态已变化，正在交还控制".into());
+                } else if self.config.pause_dc && self.board.ac == Some(false) {
                     self.auto = false;
                     self.curves.clear();
                     self.board.restore()?;
@@ -311,10 +324,12 @@ impl Session {
             }
             10..=19 | 26 => {
                 let n = if k == 26 {
-                    if read(7, 0) == 171 {
-                        return self.stop();
+                    if self.board.g_active {
+                        self.stop()?;
+                        self.note("已退出 G 模式并恢复原档位");
+                        return Ok(());
                     }
-                    171
+                    G_MODE
                 } else {
                     *self.board.modes.get(k - 10).ok_or("没有对应的电源档位")?
                 };
@@ -325,7 +340,8 @@ impl Session {
                     .ok_or("没有当前方案")?
                     .clone();
                 self.auto = false;
-                self.fan(n as u8, &p.curves)?
+                self.fan(n as u8, &p.curves)?;
+                self.applied = None;
             }
             20 => {
                 self.auto = !self.auto;

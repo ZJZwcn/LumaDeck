@@ -212,7 +212,8 @@ void system_info(double* a){
     MEMORYSTATUSEX m{sizeof(m)};if(GlobalMemoryStatusEx(&m)){a[1]=m.dwMemoryLoad;a[2]=m.ullTotalPhys/1073741824.;}
     SYSTEM_POWER_STATUS s{};if(GetSystemPowerStatus(&s)){if(s.ACLineStatus<2)a[3]=s.ACLineStatus;if(s.BatteryLifePercent<=100)a[4]=s.BatteryLifePercent;}
 }
-void model_info(wchar_t* model,wchar_t* cpu){DWORD sz=510;
+void model_info(wchar_t* model,wchar_t* cpu,wchar_t* vendor){DWORD sz=510;
+    RegGetValueW(HKEY_LOCAL_MACHINE,L"HARDWARE\\DESCRIPTION\\System\\BIOS",L"SystemManufacturer",RRF_RT_REG_SZ,nullptr,vendor,&sz);sz=510;
     RegGetValueW(HKEY_LOCAL_MACHINE,L"HARDWARE\\DESCRIPTION\\System\\BIOS",L"SystemProductName",RRF_RT_REG_SZ,nullptr,model,&sz);sz=510;
     RegGetValueW(HKEY_LOCAL_MACHINE,L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",L"ProcessorNameString",RRF_RT_REG_SZ,nullptr,cpu,&sz);
 }

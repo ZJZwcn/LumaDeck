@@ -2,18 +2,32 @@
 
 把 Alien Tools 的灯光、风扇和监测放进一个中文 Windows 窗口。启动时只读，先看负载、编辑方案，需要时再应用。
 
-**[下载 Windows x64 预览版](https://github.com/ZJZwcn/LumaDeck/releases/tag/v0.1.0)** · [功能与验证范围](docs/coverage.md) · [上游 Alien Tools](https://github.com/T-Troll/alien-tools)
+**[下载 Windows x64 预览版](https://github.com/ZJZwcn/LumaDeck/releases/tag/v0.1.2)** · [功能与验证范围](docs/coverage.md) · [上游 Alien Tools](https://github.com/T-Troll/alien-tools)
 
 ![深海主题：概览和负载趋势，使用模拟设备](docs/overview.png)
 
-> 0.1.0 是独立预览版。截图为实际界面配合模拟设备数据，不代表某台电脑的实测温度、转速或性能。硬件兼容性取决于具体的 HID 接口、固件和权限。
+> 0.1.2 是独立预览版。硬件页面截图为实际界面配合模拟设备数据，不代表某台电脑的实测温度、转速或性能。硬件兼容性取决于具体的 HID 接口、固件和权限。
 
 ## 第一次打开
 
-1. 下载并解压 `LumaDeck-0.1.0-windows-x64.zip`，双击 `LumaDeck.exe`。需要 Windows 10/11 x64 、Microsoft Edge WebView2 运行时及 Microsoft Visual C++ 2015–2022 或更新版 x64 运行库。无需安装原版工具。
+1. 下载并解压 `LumaDeck-0.1.2-windows-x64.zip`，双击 `LumaDeck.exe`。需要 Windows 10/11 x64 、Microsoft Edge WebView2 运行时及 Microsoft Visual C++ 2015–2022 或更新版 x64 运行库。无需安装原版工具。
 2. 在「概览」看 CPU、显卡、内存、磁盘、电量。`—` 表示没有读数。在「实时监测」里可重命名、隐藏、设置托盘数字图标和阈值，或导出当前读数。
 3. 从「场景方案」复制日常方案，起一个名字。所有页面编辑的是右上角选中的那一份。**保存**只保存方案和偏好，**应用**才向硬件发送指令。开机启动和 Windows 睿频策略是单独的设置。
 4. 要接管灯光或散热，请先退出原版控制程序。需要固件权限时，完全退出澄控，再右键选择「以管理员身份运行」。如果固件未报告功能，相应操作将不可用。
+
+## 窗口与背景（0.1.2）
+
+拖动页标题、顶部空白或左上角标志来移动窗口，双击可最大化和还原。右上角依次为最小化、最大化/还原和关闭。想收到托盘时，在「偏好设置」底部选择「隐藏到托盘」，或打开「关闭窗口时保留托盘」并保存。
+
+「偏好设置 → 外观与启动 → 背景模糊程度」支持 0–100%，默认 40%。拖动实时预览，保存后记住。支持实时合成的 Windows 11 上，0% 能透过窗口看到后方应用，调高会逐渐模糊；不支持时使用系统材质或纯色。启用「减少透明效果」会保留滑块数值。左侧导航带弹性高亮，切页时模块向两侧散开，再依次飞入。系统要求减少动态效果时直接切换。
+
+![实测：同一条纹窗口位于澄控后方，四档背景模糊对照](docs/glass.png)
+
+## Dell G 模式
+
+Dell G3、G5、G7、G15 和 G16 默认以「Dell G 模式」替代「游戏」方案。自定义方案不覆盖。右上角选择该方案，再到「散热与性能」查看可用条件。接通电源并以管理员权限运行，退出其他控制程序，固件支持且原档位可读时才允许开启。点击「应用散热设置」或 G 模式按钮只切换散热；应用完整方案可能同时更改键盘灯效。保存本身不应用。
+
+G 模式使用固件的性能和散热控制，暂停手动曲线。开启后会回读档位；断开外接电源、停止控制或正常退出时尝试恢复原档位。开启快捷键后，F17 可以切换澄控接管的 G 模式。已由其他程序开启的 G 模式请用原方式退出。普通权限实机验证只涉及型号、提示和界面，固件写入流程以模拟测试覆盖。
 
 ## 怎样给 WASD 上不同的颜色
 
@@ -56,7 +70,7 @@ npm test
 
 ## 来源和许可
 
-澄控是独立项目，不代表 Dell 或 Alienware。原作者 **T-Troll（Rik Lain）** 和 [Alien Tools 贡献者](https://github.com/T-Troll/alien-tools) 提供了硬件 SDK 与设备映射。基线为 [10.2.1 / 972ae7f](https://github.com/T-Troll/alien-tools/tree/972ae7ffb9307673b97a6a19d07111ed8827fa19)。Rust 负责控制策略、状态、方案、监测与桌面宿主；C++ SDK 与 Win32 桥接静态编入程序；界面使用本地 HTML、CSS、JavaScript。液态玻璃风格由 WebView2 自行绘制。
+澄控是独立项目，不代表 Dell 或 Alienware。原作者 **T-Troll（Rik Lain）** 和 [Alien Tools 贡献者](https://github.com/T-Troll/alien-tools) 提供了硬件 SDK 与设备映射。基线为 [10.2.1 / 972ae7f](https://github.com/T-Troll/alien-tools/tree/972ae7ffb9307673b97a6a19d07111ed8827fa19)。Rust 负责控制策略、状态、方案、监测与桌面宿主；C++ SDK 与 Win32 桥接静态编入程序；界面使用本地 HTML、CSS、JavaScript。窗口后方画面由 Windows 合成，WebView2 绘制控件与高光。
 
 [MIT](LICENSE) · [上游许可](vendor/LICENSE) · [Phosphor 图标许可](vendor/Phosphor-LICENSE) · [更多致谢](docs/coverage.md)
 
