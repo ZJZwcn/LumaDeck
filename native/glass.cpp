@@ -1,4 +1,4 @@
-// A single live DWM backdrop beneath the WebView. No desktop capture or polling.
+// Normal windows use the live DWM backdrop. The widget can opt into a private GPU surface.
 #define NOMINMAX
 #include <windows.h>
 #include <initguid.h>
@@ -13,6 +13,7 @@
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Composition.Desktop.h>
 #include <memory>
+#include "lens.hpp"
 
 namespace {
 using namespace winrt;
@@ -62,7 +63,20 @@ struct Backdrop {
     Desktop::DesktopWindowTarget target{nullptr};
     SpriteVisual layer{nullptr};
     CompositionEffectBrush brush{nullptr};
-    explicit Backdrop(HWND hwnd) {
+    HWND window{};
+    std::unique_ptr<lens::Renderer> renderer;
+    std::unique_ptr<lens::Surface> lensSurface;
+    void releaseSurface() noexcept {
+        lensSurface.reset();
+        DWMNCRENDERINGPOLICY policy=DWMNCRP_USEWINDOWSTYLE;
+        DwmSetWindowAttribute(window,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
+    }
+    void stop() {
+        if (!lensSurface) return;
+        releaseSurface();
+        layer.Brush(brush);
+    }
+    explicit Backdrop(HWND hwnd) : window(hwnd) {
         if (!DispatcherQueue::GetForCurrentThread()) {
             DispatcherQueueOptions options{sizeof(options), DQTYPE_THREAD_CURRENT, DQTAT_COM_STA};
             check_hresult(CreateDispatcherQueueController(options,
@@ -90,6 +104,7 @@ extern "C" void* glass_create(HWND hwnd) noexcept try {
 
 extern "C" bool glass_update(void* ptr, float sigma, float opacity) noexcept try {
     auto& glass = *static_cast<Backdrop*>(ptr);
+    glass.stop();
     glass.brush.Properties().InsertScalar(L"Glass.BlurAmount", sigma);
     glass.layer.Opacity(opacity);
     return true;
@@ -97,4 +112,46 @@ extern "C" bool glass_update(void* ptr, float sigma, float opacity) noexcept try
 
 extern "C" void glass_destroy(void* ptr) noexcept {
     delete static_cast<Backdrop*>(ptr);
+}
+
+// 0 = wait, 1 = live, 2 = animating; an HRESULT indicates fallback to DWM.
+extern "C" int glass_frame(void* ptr, const void* shader, size_t len, float scale,
+    float amount, bool light, bool motion, bool test) noexcept try {
+    auto& g = *static_cast<Backdrop*>(ptr);
+    HWND hwnd = g.window;
+    RECT r{}; POINT p{}; DWORD cloaked{};
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetClientRect(hwnd,&r) || !ClientToScreen(hwnd,&p)
+        || FAILED(DwmGetWindowAttribute(hwnd,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) || cloaked
+        || scale<=0 || std::abs(r.right/scale-338)>2 || std::abs(r.bottom/scale-178)>2
+        || r.right>2048 || r.bottom>1080) {
+        g.stop(); return 0;
+    }
+    HWND lab = nullptr;
+    if (test) {
+        lab = FindWindowW(nullptr,L"LumaDeck Glass Lab");
+        RECT box{};
+        if (!lab || !IsWindowVisible(lab) || !GetWindowRect(lab,&box) || p.x<box.left || p.y<box.top
+            || p.x+r.right>box.right || p.y+r.bottom>box.bottom || !GetPropW(lab,L"LumaDeck.Ready")) {
+            g.stop(); return 0;
+        }
+    }
+    if (!g.renderer) g.renderer = std::make_unique<lens::Renderer>(shader,len);
+    if (g.lensSurface && (g.lensSurface->tile.width!=UINT(r.right) || g.lensSurface->tile.height!=UINT(r.bottom))) g.stop();
+    bool first = !g.lensSurface;
+    if (first) g.lensSurface = std::make_unique<lens::Surface>(*g.renderer,hwnd,g.compositor,r.right,r.bottom);
+    g.lensSurface->tick(p,scale,amount,light,motion,lab);
+    if (first) {
+        DWMNCRENDERINGPOLICY policy=DWMNCRP_DISABLED;
+        DwmSetWindowAttribute(hwnd,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
+        g.layer.Brush(g.lensSurface->brush);
+        g.layer.Opacity(1);
+    }
+    return g.lensSurface->activeMotion ? 2 : 1;
+} catch (...) {
+    auto error = winrt::to_hresult();
+    auto& g = *static_cast<Backdrop*>(ptr);
+    g.releaseSurface();
+    g.renderer.reset();
+    try { g.layer.Brush(g.brush); } catch (...) {}
+    return error;
 }

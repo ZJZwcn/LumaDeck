@@ -107,7 +107,8 @@ fn main() {
     }
     let startup = arg("--startup");
     let visual = arg("--visual-test");
-    let widget_test = arg("--widget-test");
+    let lens_test = arg("--widget-glass-test");
+    let widget_test = lens_test || arg("--widget-test");
     let check = arg("--smoke-test") || visual || widget_test;
     let switching = arg("--switch-admin") || arg("--switch-normal");
     if switching && (check || startup || arg("--switch-admin") != (unsafe { elevated() } != 0)) {
@@ -146,7 +147,9 @@ fn main() {
     let proxy = el.create_proxy();
     let ui = el.create_proxy();
     let win = WindowBuilder::new()
-        .with_title(if visual {
+        .with_title(if lens_test {
+            "LumaDeck Lens Test"
+        } else if visual {
             "LumaDeck Material Test"
         } else {
             "澄控 · LumaDeck"
@@ -215,7 +218,7 @@ fn main() {
     let started = last;
     let mut restart = false;
     let mut switching_now = false;
-    if widget_test {
+    if widget_test && !lens_test {
         unsafe {
             tray_start(win.hwnd() as _);
             let registered = game_key(1) != 0;
@@ -231,8 +234,10 @@ fn main() {
         }
     }
     el.run(move |ev,_,flow|{
-    *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(if compact.busy(){12}else{150}));
+    *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(if compact.busy(){12}else{glass.as_ref().map_or(150,window::Material::delay)}));
     let send=|v:Value|{let _=tx.send(v);};let show=|v:Value|{let _=view.evaluate_script(&format!("window.receive?.({v})"));};
+    if matches!(ev,Event::MainEventsCleared) && compact.active() && !compact.busy()
+        && let Some(g)=glass.as_mut() && let Some(reply)=g.tick(&win,false) { show(reply); }
     match ev{
         Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{
             if cfg.minimize {win.set_visible(false)} else if initialized && !check {show(json!({"type":"closeRequested"}))} else {send(json!({"op":"quit"}))}
@@ -247,6 +252,15 @@ fn main() {
             if let Some(m)=v.get("fromUi"){
                 if switching_now { return; }
                 match m["op"].as_str(){
+                    Some("smoke") if lens_test=>{
+                        let _=view.evaluate_script(include_str!("../tests/widget-glass.js"));
+                    },
+                    Some("stage") if lens_test=>{
+                        if m["name"]=="ready"{win.set_visible(true);compact.chrome(&win,true);}
+                        let _=fs::write("lens-stage.json",m.to_string());
+                        if m["name"]=="finished"{send(json!({"op":"quit"}));}
+                    },
+                    Some("widgetProbe") if lens_test=>{},
                     Some("smoke") if widget_test=>{
                         widget_probe.push(json!({"width":win.inner_size().width,"height":win.inner_size().height,"css":m["width"],"customSelect":m["customSelect"]}));
                         let _=view.evaluate_script("action('minimize')");
@@ -259,14 +273,15 @@ fn main() {
                     Some("window") if (!check || widget_test) && (m["action"]=="widget" || m["action"]=="expand")=>{
                         entering=if compact.busy(){entering}else{m["action"]=="widget"};
                         if compact.change(&win,entering,m["animate"]!=false){
+                            if let Some(g)=glass.as_mut(){g.stop(&win);}
                             show(json!({"type":"widgetMotion","mini":entering}));
                             *flow=ControlFlow::WaitUntil(Instant::now());
                         }else if !compact.busy(){show(json!({"type":"widgetState","mini":compact.active(),"pinned":compact.pinned}));}
                     },
-                    Some("window") if compact.active() && !check=>{
+                    Some("window") if compact.active() && (!check || lens_test && m["action"]=="pin")=>{
                         if !compact.busy(){match m["action"].as_str(){
                             Some("drag")=>window::command(&win,m),
-                            Some("pin")=>{compact.pinned = !compact.pinned;win.set_always_on_top(compact.pinned);show(json!({"type":"widgetPin","pinned":compact.pinned}));},
+                            Some("pin")=>{compact.toggle_pin(&win);show(json!({"type":"widgetPin","pinned":compact.pinned}));},
                             Some("minimize")=>win.set_minimized(true),_=>{}
                         }}
                     },
@@ -285,11 +300,8 @@ fn main() {
                         show(json!({"type":"gameKeyStatus","registered":registered,"enabled":enabled}));
                     },
                     Some("material")=>{
-                        let blur = m["blur"].as_u64().unwrap_or(40).min(100) as u8;
-                        if let Some(glass) = glass.as_ref() {
-                            let material = glass.apply(&win, m["dark"]==true, m["enabled"]==true, blur);
-                            show(json!({"type":"material","kind":material,"blur":blur}));
-                        }
+                        let permitted=compact.active() && !compact.busy() && (lens_test || (!check && cfg.widget_refraction));
+                        if let Some(g) = glass.as_mut() && let Some(reply)=g.configure(&win,m,permitted,lens_test) {show(reply);}
                     },
                     _ if check=>{},
                     Some("window")=>window::command(&win,m),
@@ -356,9 +368,9 @@ fn main() {
         },
         Event::MainEventsCleared if last.elapsed()>Duration::from_millis(120)=>{
             last=Instant::now();if switching_now{return;}
-            if check{if started.elapsed()>Duration::from_secs(20){*flow=ControlFlow::Exit;}}else{
+            if check{if started.elapsed()>Duration::from_secs(if lens_test{35}else{20}){*flow=ControlFlow::Exit;}}else{
                 let code=unsafe{tray_next()};match code{
-                    1000..=1999=>{win.set_visible(true);win.set_minimized(false);win.set_focus();if compact.active(){entering=false;compact.change(&win,false,false);show(json!({"type":"widgetMotion","mini":false}));}
+                    1000..=1999=>{win.set_visible(true);win.set_minimized(false);win.set_focus();if compact.active(){if let Some(g)=glass.as_mut(){g.stop(&win);}entering=false;compact.change(&win,false,false);show(json!({"type":"widgetMotion","mini":false}));}
                     if code>1000{show(json!({"type":"select","id":tray.get((code-1001)as usize)}))}},
                     2000.. =>send(json!({"op":"reset","id":if code>2000{tray.get((code-2001)as usize)}else{None}})),
                     10=>send(json!({"op":"pause"})),12=>send(json!({"op":"stop"})),13=>send(json!({"op":"quit"})),126=>{if registered && last_game.is_none_or(|t| t.elapsed()>=Duration::from_millis(750)) {last_game=Some(Instant::now());send(json!({"op":"gameKey"}));}},100..=127=>send(json!({"op":"hotkey","n":code-100})),_=>{}

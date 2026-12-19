@@ -197,6 +197,7 @@ function defaults() {
     dim_idle: 0,
     hotkeys: false,
     mini_widget: true,
+    widget_refraction: false,
     g_key: !!info.dellG,
     mode_names: {},
     max_boost: [],
@@ -313,6 +314,7 @@ function initConfig(saved) {
   if (!saved) return fresh;
   saved.g_key ??= !!info.dellG;
   saved.mini_widget ??= true;
+  saved.widget_refraction ??= false;
   if (info.dellG && saved.profiles[2]?.name === "游戏") {
     const old = { ...fresh.profiles[2], name: "游戏", power: null };
     // Only migrate the unmodified factory preset in the editor; saving stays explicit.
@@ -400,6 +402,30 @@ function lightFeedback() {
 function widgetMount() {
   const el = $("#widget");
   if (el.childElementCount) return;
+  el.addEventListener("pointermove", (event) => {
+    if (
+      !mini ||
+      morphing ||
+      reducedMotion.matches ||
+      document.documentElement.dataset.material === "lens" ||
+      cfg.solid ||
+      reducedGlass.matches
+    )
+      return;
+    const bounds = el.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    el.style.setProperty("--glow-x", `${Math.round(x * 100)}%`);
+    el.style.setProperty("--glow-y", `${Math.round(y * 118 - 10)}%`);
+    el.style.setProperty(
+      "--rim-angle",
+      `${Math.round(120 + x * 68 - y * 30)}deg`,
+    );
+  });
+  el.addEventListener("pointerleave", () => {
+    for (const v of ["--glow-x", "--glow-y", "--rim-angle"])
+      el.style.removeProperty(v);
+  });
   const pin =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3l7 7-3 1-4 5-1 4-9-9 4-1 5-4zM9 15l-6 6"/></svg>';
   el.innerHTML = `<div class="w-top"><img alt="" draggable="false" src="../assets/mark.png"><strong>澄控</strong><span id="wStatus"></span><button class="plain frame-button" data-act="pinWidget" title="置顶挂件" aria-label="置顶挂件" aria-pressed="false">${pin}</button>${frameButton("hideWidget", "最小化到任务栏", "minus")}${frameButton("expandWidget", "展开澄控", "copy-simple")}</div><div class="w-stats">${["cpu", "gpu", "ram"].map((k, i) => `<div class="w-stat" style="--tone:var(--w${i})"><div>${icon(basic[k][1])}${["CPU", "GPU", "内存"][i]}</div><strong data-w="${k}">—</strong><svg class="trend" viewBox="0 0 90 24" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="grad-${k}" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".32"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path id="fill-${k}" fill="url(#grad-${k})"/><path id="line-${k}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg></div>`).join("")}</div><div class="w-bottom"><span id="wTemp"></span><span id="wFans"></span></div>`;
@@ -464,9 +490,11 @@ function widgetState(m) {
     root.classList.remove("morphing", "shrinking");
     root.classList.toggle("mini-window", mini);
     el.hidden = !mini;
+    updateGlass();
     if (mini) {
       widgetUpdate();
-      $('[data-act="expandWidget"]').focus({ preventScroll: true });
+      el.tabIndex = -1;
+      el.focus({ preventScroll: true });
     } else {
       root.classList.add("expanding");
       setTimeout(() => root.classList.remove("expanding"), 320);
@@ -668,6 +696,7 @@ async function go(n) {
   if (id === route) endFlight();
 }
 reducedMotion.addEventListener("change", () => {
+  if (cfg) updateGlass();
   if (reducedMotion.matches) {
     navMotion?.cancel();
     trips.forEach((a) => a.finish());
@@ -700,10 +729,12 @@ function updateGlass() {
   }
   const dark = root.dataset.theme !== "light";
   const enabled = !solid;
-  const key = `${dark}:${enabled}:${value}:${devicePixelRatio}`;
+  const refraction = !!(mini && cfg.widget_refraction && enabled);
+  const motion = !reducedMotion.matches;
+  const key = `${dark}:${enabled}:${value}:${devicePixelRatio}:${mini}:${refraction}:${motion}`;
   if (materialKey !== key) {
     materialKey = key;
-    send("material", { dark, enabled, blur: value });
+    send("material", { dark, enabled, blur: value, refraction, motion });
   }
 }
 function glassSettings() {
@@ -1547,7 +1578,7 @@ function profiles() {
   }<div class="actions">${btn("save", "保存方案", "floppy-disk")}${btn("apply", "应用当前方案", "play", "primary")}</div></div></div>${notice("自动切换只在本次运行期间生效。启用后将按应用和电源条件切换已保存的方案，保存更改会暂停自动切换。")}</div>`;
 }
 function settings() {
-  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("最小化为桌面挂件", sw("mini_widget", cfg.mini_widget), "点窗口右上角的减号收起，双击挂件展开")}${info.dellG ? line("Dell G 键 · Fn + F9", sw("g_key", cfg.g_key), "保存后生效，独立于其他快捷键。") + gKeyRow() : ""}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}<div class="between"><strong>${info.admin ? "管理员权限" : "普通用户权限"}</strong>${permissionButton()}</div>${deviceSummary()}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
+  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("最小化为桌面挂件", sw("mini_widget", cfg.mini_widget), "点窗口右上角的减号收起，双击挂件展开")}${cfg.mini_widget ? line("挂件真实桌面折射", sw("widget_refraction", cfg.widget_refraction), "保存后生效。只在挂件显示时读取背后区域，仅在本机处理。截图或录屏可能看不到挂件。") : ""}${info.dellG ? line("Dell G 键 · Fn + F9", sw("g_key", cfg.g_key), "保存后生效，独立于其他快捷键。") + gKeyRow() : ""}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}<div class="between"><strong>${info.admin ? "管理员权限" : "普通用户权限"}</strong>${permissionButton()}</div>${deviceSummary()}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
 }
 function guide() {
   return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.5</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
@@ -2187,6 +2218,8 @@ window.receive = (m) => {
       break;
     case "material":
       document.documentElement.dataset.material = m.kind;
+      if (diagnostic) window.lensStatus = m.code;
+      if (m.failed) toast("桌面折射暂不可用，已切换到系统背景", true);
       if (cfg) updateGlass();
       break;
     case "windowState":
@@ -2391,7 +2424,10 @@ document.addEventListener("keydown", (e) => {
     save();
   }
 });
-window.addEventListener("resize", update);
+window.addEventListener("resize", () => {
+  update();
+  if (mini && !morphing) updateGlass();
+});
 matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
   if (cfg) applyTheme();
 });

@@ -370,6 +370,10 @@ try {
       () => window.cmds.filter((c) => c.op === "material").at(-1).blur,
     );
   const glassLevel = await background();
+  const desktopLens = p.locator("[data-val=widget_refraction]");
+  assert.equal(await desktopLens.getAttribute("aria-checked"), "false");
+  await desktopLens.click();
+  assert.equal(await desktopLens.getAttribute("aria-checked"), "true");
   const track = await p.locator(".lg-slider").boundingBox();
   await p.mouse.move(track.x + 0.4 * track.width, track.y + track.height / 2);
   await p.mouse.down();
@@ -418,6 +422,7 @@ try {
     () => window.cmds.filter((c) => c.op === "save").at(-1).config,
   );
   assert.equal(stored.glass_blur, 100);
+  assert.equal(stored.widget_refraction, true);
   await p.evaluate(
     (config) => window.receive({ type: "init", info, layouts, config }),
     stored,
@@ -493,6 +498,30 @@ try {
       },
     }),
   );
+  const requestedLens = () =>
+    p.evaluate(
+      () => window.cmds.filter((c) => c.op === "material").at(-1).refraction,
+    );
+  assert.equal(await requestedLens(), true);
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  await p.waitForFunction(
+    () => window.cmds.filter((c) => c.op === "material").at(-1).motion === true,
+  );
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.waitForFunction(
+    () =>
+      window.cmds.filter((c) => c.op === "material").at(-1).motion === false,
+  );
+  await p.evaluate(() => {
+    cfg.solid = true;
+    updateGlass();
+  });
+  assert.equal(await requestedLens(), false);
+  await p.evaluate(() => {
+    cfg.solid = false;
+    updateGlass();
+  });
+  assert.equal(await requestedLens(), true);
   assert.match(await p.locator("#widget").innerText(), /78%/);
   assert.match(await p.locator("#wFans").innerText(), /3680.*4090/);
   assert.ok(

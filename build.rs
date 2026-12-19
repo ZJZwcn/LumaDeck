@@ -23,6 +23,8 @@ fn main() {
         .file("native/glass.cpp")
         .compile("glass");
     for lib in [
+        "d3d11",
+        "d3dcompiler",
         "windowsapp",
         "coremessaging",
         "d2d1",

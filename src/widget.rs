@@ -12,6 +12,7 @@ pub struct Widget {
     normal: Option<(WINDOWPLACEMENT, RECT)>,
     dock: Option<RECT>,
     motion: Option<(Instant, RECT, RECT, bool)>,
+    chrome: Option<i32>,
     pub pinned: bool,
 }
 fn interpolate(start: RECT, end: RECT, progress: f64) -> RECT {
@@ -43,6 +44,65 @@ fn dock_rect(work: RECT, scale: f64, last: Option<RECT>) -> RECT {
     }
 }
 impl Widget {
+    // A frameless Tao window still advertises a resizable caption to DWM and
+    // desktop border managers. Only keep that frame on the expanded console.
+    pub fn chrome(&mut self, win: &Window, compact: bool) {
+        let hwnd = win.hwnd() as _;
+        let mask = (WS_CAPTION | WS_THICKFRAME | WS_POPUP) as i32;
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_STYLE);
+            let bits = if compact {
+                self.chrome.get_or_insert(style & mask);
+                WS_POPUP as i32
+            } else if let Some(saved) = self.chrome.take() {
+                saved
+            } else {
+                return;
+            };
+            let next = (style & !mask) | bits;
+            if style != next {
+                let visible = IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0;
+                if visible {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                SetWindowLongW(hwnd, GWL_STYLE, next & !(WS_VISIBLE as i32));
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    (if visible { SWP_SHOWWINDOW } else { 0 })
+                        | SWP_NOZORDER
+                        | SWP_NOACTIVATE
+                        | SWP_NOOWNERZORDER
+                        | SWP_FRAMECHANGED
+                        | SWP_NOMOVE
+                        | SWP_NOSIZE,
+                );
+            }
+        }
+    }
+    fn pin(win: &Window, pinned: bool) -> bool {
+        let after = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        unsafe {
+            SetWindowPos(
+                win.hwnd() as _,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            ) != 0
+        }
+    }
+    pub fn toggle_pin(&mut self, win: &Window) {
+        if Self::pin(win, !self.pinned) {
+            self.pinned = !self.pinned;
+        }
+    }
     pub fn active(&self) -> bool {
         self.normal.is_some()
     }
@@ -82,7 +142,7 @@ impl Widget {
                 win.set_maximized(false);
             }
             win.set_min_inner_size(Some(LogicalSize::new(200., 110.)));
-            win.set_always_on_top(self.pinned);
+            Self::pin(win, self.pinned);
             let mut target = dock_rect(monitor.rcWork, win.scale_factor(), self.dock);
             // Account for invisible resize borders on an undecorated Win32 window.
             let outer = win.outer_size();
@@ -92,7 +152,8 @@ impl Widget {
             target
         } else {
             self.dock = Some(frame);
-            win.set_always_on_top(false);
+            Self::pin(win, false);
+            self.chrome(win, false);
             self.normal.unwrap().1
         };
         self.motion = Some((Instant::now(), frame, target, animate));
@@ -123,6 +184,9 @@ impl Widget {
             return false;
         }
         self.motion = None;
+        if entering {
+            self.chrome(win, true);
+        }
         if !entering && let Some((normal, _)) = self.normal.take() {
             win.set_min_inner_size(Some(LogicalSize::new(850., 600.)));
             unsafe {

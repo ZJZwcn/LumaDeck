@@ -196,6 +196,7 @@ pub struct Config {
     pub hotkeys: bool,
     pub g_key: Option<bool>,
     pub mini_widget: Option<bool>,
+    pub widget_refraction: bool,
     pub mode_names: BTreeMap<String, String>,
     pub max_boost: Vec<u8>,
     pub numblink: bool,
