@@ -203,7 +203,139 @@ try {
     zone = 0;
     render();
   });
-  await click("go:2");
+  const beforeCooling = await p.evaluate(() => ({
+    state,
+    live,
+    cfg,
+    log: window.cmds,
+  }));
+  await p.evaluate(() => {
+    profile().power = 0;
+    profile().curves = [];
+    live.power = 0;
+    live.cpuBoost = 0;
+    window.cmds = [];
+    window.receive({ type: "state", light: true, manual: false, power: false });
+  });
+  await click("go:0");
+  assert.match(await p.locator("#powerbrief").innerText(), /澄控未调速/);
+  assert.match(await p.locator("#status").innerText(), /仅控制灯光/);
+  await click("apply");
+  assert.match(await p.locator("dialog").innerText(), /没有风扇曲线/);
+  await click("confirm");
+  const applyFan = p.locator('[data-act="fan"]');
+  assert.ok(await applyFan.isDisabled());
+  assert.match(await p.locator("#boostSummary").innerText(), /睿频已关闭/);
+  await click("preset:strong");
+  const generated = await p.evaluate(() => structuredClone(profile().curves));
+  assert.equal(generated.length, 4);
+  assert.deepEqual(
+    generated.map((c) => c.fan),
+    [0, 0, 1, 1],
+  );
+  assert.ok(await applyFan.isEnabled());
+  await p.evaluate(() => {
+    live.conflicts = ["alienfan-gui.exe"];
+    update();
+  });
+  assert.match(await p.locator("#gHint").innerText(), /alienfan-gui/);
+  assert.ok(await applyFan.isDisabled());
+  await p.evaluate(() => {
+    live.conflicts = [];
+    update();
+  });
+  await click("clearFan");
+  assert.ok(await applyFan.isDisabled());
+  await click("preset:fill");
+  assert.deepEqual(
+    await p.evaluate(() => profile().curves.filter((c) => c.fan === 1)),
+    generated.filter((c) => c.fan === 1),
+  );
+  await click("preset:normal");
+  await click("cancel");
+  await click("fan");
+  assert.match(await p.locator("dialog").innerText(), /接管 2 只风扇/);
+  await click("cancel");
+  assert.equal(
+    await p.evaluate(
+      () =>
+        window.cmds.filter((m) =>
+          ["save", "fan", "apply", "boost"].includes(m.op),
+        ).length,
+    ),
+    0,
+  );
+  await click("fan");
+  await click("confirm");
+  assert.deepEqual(
+    await p.evaluate(() =>
+      window.cmds.filter((m) => m.op !== "material").map((m) => m.op),
+    ),
+    ["save", "fan"],
+  );
+  await p.evaluate(() => {
+    window.receive({
+      type: "state",
+      power: true,
+      manual: true,
+      requested: 0,
+      light: true,
+      baseline: [2100, 2000],
+      targets: [37, 72],
+    });
+    window.receive({
+      type: "sample",
+      data: {
+        ...live,
+        values: {
+          ...live.values,
+          "boost:0": 37,
+          "boost:1": 72,
+          "rpm:0": 2840,
+          "rpm:1": 3950,
+          "percent:0": 55,
+          "percent:1": 79,
+        },
+        targets: [37, 72],
+      },
+    });
+    document.querySelector("#toast").className = "";
+  });
+  assert.match(await p.locator("#modeNow").innerText(), /曲线调速中/);
+  assert.match(
+    await p.locator("#fanbrief").innerText(),
+    /目标 72% · 实际增压 72%/,
+  );
+  assert.match(await p.locator("#fanbrief").innerText(), /较应用前 \+1950/);
+  for (const w of [850, 1190, 1440]) {
+    await p.setViewportSize({ width: w, height: w === 850 ? 600 : 790 });
+    await p.locator("main").evaluate((el) => (el.scrollTop = 0));
+    assert.ok(
+      await p.evaluate(
+        () =>
+          document.querySelector("main").scrollWidth <=
+          document.querySelector("main").clientWidth + 2,
+      ),
+      `fan page width ${w}`,
+    );
+    await p.screenshot({ path: path.join(root, `cooling-${w}.png`) });
+  }
+  await p.setViewportSize({ width: 1190, height: 790 });
+  await click("restoreFans");
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).op), "restoreFans");
+  await p.evaluate(({ state: st, live: sample, cfg: original, log }) => {
+    cfg = original;
+    live = sample;
+    state = st;
+    window.cmds = log;
+    fan = 0;
+    temperature = info.sensors[0].id;
+    point = 1;
+    render();
+  }, beforeCooling);
+  console.log(
+    "PASS: empty manual, both fans, conflict, cancellation, boost feedback, rollback, 3 widths",
+  );
   await p.locator("[data-val=useCurve]").click();
   await click("newpoint");
   assert.equal(await p.evaluate(() => curve().length), 7);

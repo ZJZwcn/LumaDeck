@@ -1702,3 +1702,57 @@ aside {
     max-width: 360px;
   }
 }
+
+.cooling-head .title {
+  margin-bottom: 3px;
+}
+.cooling-head .card {
+  align-content: start;
+  gap: 12px;
+}
+.fan-presets {
+  gap: 7px;
+}
+.fan-presets button {
+  flex: 1;
+  white-space: nowrap;
+}
+.fan-detail,
+.fan-diff {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.fan-diff {
+  margin-top: 3px;
+  text-align: right;
+}
+.fan-row .reading {
+  white-space: nowrap;
+}
+.fan-live .line {
+  padding: 10px 0;
+}
+.fan-live .fanbadge {
+  width: 36px;
+  height: 36px;
+}
+.boost-summary p {
+  margin: 4px 0 0;
+}
+#modeNow,
+#powerbrief {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 980px) {
+  .fan-live .fanbadge {
+    display: none;
+  }
+  .fan-row .reading {
+    font-size: 17px;
+  }
+  .fan-presets button {
+    flex-basis: 40%;
+  }
+}

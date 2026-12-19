@@ -43,6 +43,68 @@ fn write(op: i32, i: usize, val: i32) -> Res<()> {
         Ok(())
     }
 }
+fn rpm_percent(rpm: f64, max: Option<f64>, reported: Option<f64>) -> Option<f64> {
+    reported
+        .filter(|v| (0.0..=100.0).contains(v) && (*v > 0.0 || rpm == 0.0))
+        .or_else(|| {
+            max.filter(|v| *v > 0.0)
+                .map(|m| (rpm * 100.0 / m).round().min(100.0))
+        })
+}
+#[test]
+fn missing_fan_ratio_uses_reported_maximum() {
+    assert_eq!(rpm_percent(2063., Some(4900.), None), Some(42.));
+    assert_eq!(rpm_percent(3378., Some(4600.), Some(0.)), Some(73.));
+    assert_eq!(rpm_percent(3300., Some(4600.), Some(67.)), Some(67.));
+    assert_eq!(rpm_percent(3300., Some(0.), None), None);
+}
+fn verify_boost(
+    fan: usize,
+    target: i32,
+    mut get: impl FnMut() -> i32,
+    mut wait: impl FnMut(),
+) -> Res<()> {
+    let mut actual = get();
+    for _ in 0..4 {
+        if actual == target {
+            return Ok(());
+        }
+        wait();
+        actual = get();
+    }
+    if actual == target {
+        return Ok(());
+    }
+    let reading = if actual < 0 {
+        "无法读取".to_string()
+    } else {
+        format!("{actual}%")
+    };
+    Err(format!(
+        "风扇 {} 目标增压 {target}%，固件回读{reading}，调节未确认",
+        fan + 1
+    ))
+}
+fn set_boost(fan: usize, target: i32) -> Res<()> {
+    write(2, fan, target)?;
+    verify_boost(
+        fan,
+        target,
+        || read(12, fan),
+        || std::thread::sleep(std::time::Duration::from_millis(80)),
+    )
+}
+#[test]
+fn fan_requires_readback_including_delayed_and_missing_values() {
+    let mut readings = [0, -1, 40, 70].into_iter();
+    assert!(verify_boost(1, 70, || readings.next().unwrap(), || {}).is_ok());
+    assert!(
+        verify_boost(0, 70, || 40, || {})
+            .unwrap_err()
+            .contains("40%")
+    );
+    assert!(verify_boost(0, 0, || -1, || {}).is_err());
+}
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -154,6 +216,8 @@ pub struct Board {
     pub ac: Option<bool>,
     pub original: Option<i32>,
     pub g_active: bool,
+    pub requested: Option<i32>,
+    pub starting_rpm: Vec<Option<i32>>,
     pub old_boost: Vec<i32>,
     pub last: Vec<u8>,
     pub last_light: Option<(u32, i32)>,
@@ -209,6 +273,8 @@ impl Board {
             ac: None,
             original: None,
             g_active: false,
+            requested: None,
+            starting_rpm: vec![],
             old_boost: vec![],
             last: vec![],
             last_light: None,
@@ -276,6 +342,18 @@ impl Board {
                 }
             }
         }
+        // Several G16 controllers report RPM and max RPM but omit the ratio.
+        for i in 0..self.fans {
+            if let Some(rpm) = v.get(&format!("rpm:{i}")).copied()
+                && let Some(percent) = rpm_percent(
+                    rpm,
+                    self.info["maxrpm"][i].as_f64(),
+                    v.get(&format!("percent:{i}")).copied(),
+                )
+            {
+                v.insert(format!("percent:{i}"), percent);
+            }
+        }
         self.values = v;
         json!({"values":self.values,"ramTotal":a[2],"ac":self.ac,"power":read(7,0),"cpuBoost":unsafe{boost(0,0,0)},"tcc":read(18,0),"xmp":read(19,0),"conflicts":conflicts(true),"rgbConflicts":conflicts(false)})
     }
@@ -290,9 +368,16 @@ impl Board {
             }
             self.original = Some(now);
         }
+        self.starting_rpm = (0..self.fans)
+            .map(|i| {
+                let v = read(10, i);
+                (v >= 0).then_some(v)
+            })
+            .collect();
         if now != n {
             Self::set_mode(n)?;
         }
+        self.requested = Some(n);
         self.g_active = n == G_MODE;
         self.last.clear();
         Ok(())
@@ -307,12 +392,26 @@ impl Board {
     }
     pub fn restore(&mut self) -> Res<()> {
         if let Some(n) = self.original {
-            Self::set_mode(n)?;
+            if read(7, 0) != n {
+                Self::set_mode(n)?;
+            }
             if n == 0 {
+                // Even if one fan fails, restore the other one before reporting the error.
+                let mut failed = vec![];
                 for (i, &v) in self.old_boost.iter().enumerate() {
-                    write(2, i, v)?;
+                    if read(12, i) != v && set_boost(i, v).is_err() {
+                        failed.push((i + 1).to_string());
+                    }
+                }
+                if !failed.is_empty() {
+                    return Err(format!(
+                        "无法确认风扇 {} 恢复原增压，请重试停止控制",
+                        failed.join("、")
+                    ));
                 }
             }
+            self.starting_rpm.clear();
+            self.requested = None;
             self.original = None;
             self.g_active = false;
             self.last.clear();
@@ -327,8 +426,15 @@ impl Board {
         }
         for (i, x) in target.into_iter().enumerate() {
             let val = (x as u32 * limits.get(i).copied().unwrap_or(100) as u32 / 100) as u8;
-            if self.last.get(i) != Some(&val) {
-                write(2, i, val as i32)?;
+            if self.last.get(i) == Some(&val) {
+                if read(12, i) != i32::from(val) {
+                    return Err(format!(
+                        "风扇 {} 增压已被更改或无法读取，已停止曲线调节",
+                        i + 1
+                    ));
+                }
+            } else {
+                set_boost(i, i32::from(val))?;
                 self.last.resize(self.fans, 255);
                 self.last[i] = val;
             }

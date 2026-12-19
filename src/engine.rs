@@ -90,6 +90,7 @@ struct Session {
     applied: Option<usize>,
     light: Option<Light>,
     curves: Vec<Curve>,
+    applied_limits: Vec<u8>,
     dim: bool,
     off: bool,
     frozen: bool,
@@ -109,7 +110,7 @@ impl Session {
         self.send(json!({"type":"error","text":s}))
     }
     fn state(&self) {
-        self.send(json!({"type":"state","auto":self.auto,"calibrating":self.calibration.is_some(),"applied":self.applied,"light":self.light.is_some(),"manual":!self.curves.is_empty(),"gActive":self.board.g_active,"power":self.board.original.is_some(),"paused":self.paused,"off":self.off,"dim":self.dim,"frozen":self.frozen}))
+        self.send(json!({"type":"state","auto":self.auto,"calibrating":self.calibration.is_some(),"applied":self.applied,"light":self.light.is_some(),"manual":!self.curves.is_empty(),"gActive":self.board.g_active,"power":self.board.original.is_some(),"requested":self.board.requested,"baseline":self.board.starting_rpm,"targets":self.board.last,"paused":self.paused,"off":self.off,"dim":self.dim,"frozen":self.frozen}))
     }
     fn status(&self) {
         self.send(json!({"type":"sample","data":self.data,"range":self.range}))
@@ -133,6 +134,7 @@ impl Session {
         self.error(&(msg + &extra))
     }
     fn fan(&mut self, power: u8, curves: &[Curve]) -> Res<()> {
+        guard(true)?;
         self.board.sample();
         if i32::from(power) != G_MODE && self.board.ac == Some(false) && self.config.pause_dc {
             return Err("已设置电池供电时暂停风扇控制".into());
@@ -144,7 +146,8 @@ impl Session {
         self.curves.clear();
         if power == 0 {
             self.curves = curves.to_vec();
-            self.board.regulate(curves, &self.config.max_boost)?;
+            self.applied_limits.clone_from(&self.config.max_boost);
+            self.board.regulate(curves, &self.applied_limits)?;
         }
         self.poll = Instant::now();
         Ok(())
@@ -256,6 +259,9 @@ impl Session {
         let now = Instant::now();
         if now >= self.poll {
             self.data = self.board.sample();
+            if !self.curves.is_empty() {
+                self.data["targets"] = json!(self.board.last);
+            }
             self.calibration_step()?;
             self.poll = now
                 + Duration::from_millis(if self.calibration.is_some() {
@@ -280,6 +286,12 @@ impl Session {
                     self.note("未检测到外接电源，已退出 G 模式并恢复原档位");
                 } else if self.board.g_active && self.data["power"] != G_MODE {
                     return Err("G 模式状态已变化，正在交还控制".into());
+                } else if self
+                    .board
+                    .requested
+                    .is_some_and(|requested| self.data["power"] != requested)
+                {
+                    return Err("固件档位已改变或无法读取，已停止调节".into());
                 } else if self.config.pause_dc && self.board.ac == Some(false) {
                     self.auto = false;
                     self.curves.clear();
@@ -296,7 +308,7 @@ impl Session {
                 }
             }
             if !self.curves.is_empty() {
-                self.board.regulate(&self.curves, &self.config.max_boost)?
+                self.board.regulate(&self.curves, &self.applied_limits)?
             }
         }
         if now >= self.fx {
@@ -408,11 +420,11 @@ impl Session {
                     serde_json::from_value(m["config"].clone()).map_err(|_| "配置格式不完整")?;
                 self.board.keyboard.migrate(&mut cfg);
                 store(&cfg)?;
-                if self.auto {
-                    self.auto = false;
-                    self.state()
-                }
+                self.auto = false;
+                // A saved draft is not an applied profile. Keep active limits tied to the running curves.
+                self.applied = None;
                 self.config = cfg;
+                self.state();
                 self.send(json!({"type":"saved","config":self.config}));
             }
             "recover" => {
@@ -497,7 +509,11 @@ impl Session {
                 }
                 if op == "fan" {
                     self.fan(p.power.ok_or("请选择电源模式")?, &p.curves)?;
-                    self.note("电源模式已回读确认")
+                    self.note(if self.curves.is_empty() {
+                        "已确认固件档位，请观察负载和转速变化"
+                    } else {
+                        "已确认各风扇增压，转速需要几秒钟才会变化"
+                    })
                 }
             }
             "auto" => {
@@ -505,7 +521,19 @@ impl Session {
                 self.applied = None;
                 self.poll = Instant::now()
             }
+            "restoreFans" => {
+                self.auto = false;
+                self.applied = None;
+                self.calibration = None;
+                self.curves.clear();
+                let result = self.board.restore();
+                self.poll = Instant::now();
+                self.state();
+                result?;
+                self.note("已恢复接管前的散热设置")
+            }
             "stop" => {
+                self.poll = Instant::now();
                 self.stop()?;
                 self.note("已停止发送灯效，已接管的风扇和电源已交还")
             }
@@ -595,6 +623,7 @@ pub fn worker(rx: Receiver<Value>, proxy: EventLoopProxy<Value>) {
         applied: None,
         light: None,
         curves: vec![],
+        applied_limits: vec![],
         dim: false,
         off: false,
         frozen: false,

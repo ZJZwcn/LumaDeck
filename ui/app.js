@@ -238,8 +238,14 @@ function metric(id) {
     let s = info.sensors.find((x) => x.id === id);
     return [
       (s?.name || "温度")
-        .replace(/CPU Internal|CPU Sensor|CPU thermistor/i, "处理器")
-        .replace(/GPU Internal|GPU Sensor|GPU thermistor/i, "显卡")
+        .replace(
+          /CPU Internal(?: Thermistor)?|CPU Sensor|CPU thermistor/i,
+          "处理器",
+        )
+        .replace(
+          /GPU Internal(?: Thermistor)?|GPU Sensor|GPU thermistor/i,
+          "显卡",
+        )
         .replace(/sensor/gi, "传感器")
         .replace(/Motherboard/i, "主板"),
       "thermometer",
@@ -250,7 +256,7 @@ function metric(id) {
   return [
     `风扇 ${+i + 1} ${{ rpm: "转速", percent: "转速占比", boost: "增压" }[k] || ""}`,
     "fan",
-    k === "rpm" ? "RPM" : k === "percent" ? "%" : "",
+    k === "rpm" ? "RPM" : ["percent", "boost"].includes(k) ? "%" : "",
     "#73e7df",
   ];
 }
@@ -701,7 +707,7 @@ function deviceSummary() {
 function status() {
   const el = $("#status");
   if (!el) return;
-  el.innerHTML = `<div class="row"><i class="dot ${state.paused ? "stopped" : ""}"></i>${state.paused ? "采样已暂停" : active() ? "控制中" : "只读监测"}</div><small>${state.auto ? "自动匹配方案" : state.gActive ? mode(171) + "已开启" : state.manual ? "风扇曲线生效中" : state.light ? "灯效已发送" : state.power ? "电源模式已接管" : info.admin ? "管理员权限" : "普通用户权限"}</small>${active() ? btn("stop", "停止控制", "stop", "mini") : permissionButton()}`;
+  el.innerHTML = `<div class="row"><i class="dot ${state.paused ? "stopped" : ""}"></i>${state.paused ? "显示已暂停" : state.calibrating ? "校准中" : state.power ? (state.light ? "散热与灯光控制中" : "散热控制中") : state.light ? "仅控制灯光" : state.auto ? "自动匹配中" : "只读监测"}</div><small>${state.auto ? "自动匹配方案" : state.gActive ? mode(171) + "已开启" : state.manual ? "风扇曲线生效中" : state.power ? "固件档位已接管" : state.light ? "风扇未接管" : info.admin ? "管理员权限" : "普通用户权限"}</small>${active() ? btn("stop", "停止控制", "stop", "mini") : permissionButton()}`;
 }
 function render() {
   if (!cfg) return;
@@ -955,19 +961,178 @@ function editCurve() {
   p.power = 0;
   changed();
 }
+function liveMode() {
+  if (!info.firmware || !Number.isFinite(live.power) || live.power < 0)
+    return info.admin ? "档位未读到" : "需管理员权限";
+  if (state.calibrating) return "正在校准";
+  if (state.power && state.requested != null && live.power !== state.requested)
+    return "正在核对档位";
+  if (live.power === 0)
+    return state.manual && state.power
+      ? "澄控 · 曲线调速中"
+      : "固件手动档 · 澄控未调速";
+  return `${mode(live.power)} · ${state.power ? "澄控已接管" : "澄控未接管"}`;
+}
+function thermalSensors() {
+  // The high byte encodes the sensor family even on older snapshots without type.
+  const primary = info.sensors.filter(
+    (s) => (s.type ?? Number(s.id.split(":")[1]) >> 8) === 1,
+  );
+  const chips = primary.filter((s) => /CPU|GPU|处理器|显卡/i.test(s.name));
+  const sources = chips.length ? chips : primary;
+  return sources.slice(0, Math.floor(128 / Math.max(1, info.fans)));
+}
+function validTemperature(c) {
+  const t = live.values[c];
+  return Number.isFinite(t) && t > 0 && t <= 125;
+}
+function fanBlock(p = profile()) {
+  if (!info.admin) return "请先切换到管理员权限。";
+  if (!info.firmware) return "固件未连接，请在设备管理中重新检测。";
+  if (live.conflicts?.length)
+    return "请先从托盘退出 " + live.conflicts.join("、") + "。";
+  if (p.power === 171)
+    return gReason() || (state.gActive ? "G 模式已开启。" : "");
+  if (p.power == null) return "选择下方预设或一个固件档位。";
+  if (live.power === 171 && !state.power)
+    return "请先用原来的方式退出 G 模式。";
+  if (live.power !== 171 && !info.modes.includes(live.power))
+    return "暂时读不到原档位，请稍后再试。";
+  if (!info.modes.includes(p.power)) return "固件未提供这个档位，请重新选择。";
+  if (live.ac === false && cfg.pause_dc)
+    return "当前设置为电池供电时交还风扇，请接通电源。";
+  if (p.power !== 0) return "";
+  if (!info.fans || !info.sensors.length)
+    return "未读到风扇或温度，暂不能调速。";
+  const missing = Array.from({ length: info.fans }, (_, i) => i).filter(
+    (i) => !p.curves.some((c) => c.fan === i),
+  );
+  if (missing.length === info.fans)
+    return "还没有风扇曲线，请先选择下方散热预设。";
+  if (missing.length)
+    return `风扇 ${missing.map((i) => i + 1).join("、")} 缺少曲线，请补齐后应用。`;
+  if (p.curves.some((c) => c.fan >= info.fans || !validTemperature(c.sensor)))
+    return "曲线关联的温度或风扇不可用，请重新选择预设。";
+  return "";
+}
+function presetPoints(kind) {
+  return kind === "strong"
+    ? [
+        [0, 45],
+        [40, 60],
+        [55, 70],
+        [70, 85],
+        [85, 100],
+        [100, 100],
+      ]
+    : newPoints();
+}
+function selectedPreset(kind) {
+  const p = profile();
+  const sources = thermalSensors();
+  if (
+    p.power !== 0 ||
+    !sources.length ||
+    !info.fans ||
+    p.curves.length !== info.fans * sources.length
+  )
+    return "mini";
+  const expected = JSON.stringify(presetPoints(kind));
+  return Array.from({ length: info.fans }, (_, i) => i).every((i) =>
+    sources.every((s) =>
+      p.curves.some(
+        (c) =>
+          c.fan === i &&
+          c.sensor === s.id &&
+          JSON.stringify(c.points) === expected,
+      ),
+    ),
+  )
+    ? "mini chosen"
+    : "mini";
+}
+function coolingPreset(kind) {
+  const p = profile();
+  if (kind === "g") {
+    p.power = 171;
+    changed();
+    render();
+    return;
+  }
+  const sensors = thermalSensors();
+  if (
+    !sensors.length ||
+    sensors.some((s) => !validTemperature(s.id)) ||
+    !info.fans ||
+    !info.modes.includes(0)
+  )
+    return toast("未读到可用的风扇或温度。", true);
+  const fill = kind === "fill";
+  const use = () => {
+    const curves = fill ? structuredClone(p.curves) : [];
+    for (let f = 0; f < info.fans; f++) {
+      if (fill && curves.some((c) => c.fan === f)) continue;
+      for (const sensor of sensors)
+        curves.push({
+          fan: f,
+          sensor: sensor.id,
+          points: presetPoints(kind),
+        });
+    }
+    if (curves.length > 128)
+      return toast("曲线过多，请先清理不用的曲线。", true);
+    p.curves = curves;
+    p.power = 0;
+    fan = 0;
+    temperature = curves[0].sensor;
+    point = 0;
+    changed();
+    render();
+    toast("曲线已备好，请点「应用散热设置」后确认。");
+  };
+  if (!fill && p.curves.length)
+    return modal(
+      "替换当前方案的风扇曲线？",
+      "将为所有风扇重新设置温控曲线，原曲线会被替换。点击应用前不会改变转速。",
+      use,
+      "替换曲线",
+    );
+  use();
+}
+function fanRow(i) {
+  const rpm = live.values[`rpm:${i}`],
+    pct = live.values[`percent:${i}`],
+    boost = live.values[`boost:${i}`];
+  const baseline = state.power ? state.baseline?.[i] : null;
+  const change =
+    Number.isFinite(rpm) && Number.isFinite(baseline) ? rpm - baseline : null;
+  const target = state.manual
+    ? (live.targets?.[i] ?? state.targets?.[i])
+    : null;
+  const detail = [
+    target != null ? `目标 ${target}%` : "",
+    boost != null ? `实际增压 ${boost}%` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return `<div class="line fan-row"><div class="fanbadge">${icon("fan")}</div><div class="grow"><span>风扇 ${i + 1}</span>${Number.isFinite(pct) ? `<div class="bar" title="转速占比 ${pct}%"><div style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>` : ""}${page === 2 ? `<small class="fan-detail">${detail || "未读到增压值"}</small>` : ""}</div><div class="reading">${pretty("rpm:" + i)}<small>RPM</small>${page === 2 && change !== null ? `<small class="fan-diff">较应用前 ${change > 0 ? "+" : ""}${change}</small>` : ""}</div></div>`;
+}
 function fansHTML() {
   return info.fans
-    ? Array.from(
-        { length: info.fans },
-        (_, i) =>
-          `<div class="line"><div class="fanbadge">${icon("fan")}</div><div class="grow"><span>风扇 ${i + 1}</span><div class="bar"><div style="width:${Math.min(100, live.values["percent:" + i] || 0)}%"></div></div></div><div class="reading">${pretty("rpm:" + i)}<small>RPM</small></div></div>`,
-      ).join("")
+    ? Array.from({ length: info.fans }, (_, i) => fanRow(i)).join("")
     : `<div class="row"><div class="fanbadge">${icon("fan")}</div><div class="grow"><h3>${info.admin ? "风扇连接未就绪" : "读取风扇需要授权"}</h3><p>${info.admin ? "请在设备管理中重启并检测。" : "在左下角或设备管理中切换权限。"}</p></div></div>`;
+}
+function boostSummary() {
+  if (!Number.isFinite(live.cpuBoost) || live.cpuBoost < 0 || live.ac == null)
+    return "";
+  const setting = live.ac ? Math.floor(live.cpuBoost / 10) : live.cpuBoost % 10;
+  return `${live.ac ? "插电" : "电池"}睿频${setting === 0 ? "已关闭，切换散热档位不会自动打开。" : "策略已启用。"}`;
 }
 function cooling() {
   const p = profile(),
     has = info.fans && info.sensors.length && info.modes.includes(0);
-  if (!temperature) temperature = info.sensors[0]?.id || "";
+  if (!info.sensors.some((t) => t.id === temperature))
+    temperature = info.sensors[0]?.id || "";
   const c = curve();
   point = Math.max(0, Math.min(c.length - 1, point));
   const boost = [
@@ -980,7 +1145,15 @@ function cooling() {
     "能效提升（保底）",
   ];
   return `<div class="stack">${!info.firmware ? notice(info.admin ? "固件未返回兼容接口，仍可调整 Windows 睿频策略。" : "读取温度、转速和固件档位需要管理员权限。可在左下角或偏好设置的设备管理中切换权限。", true) : ""}
-<div class="split"><div class="card stack">${title("电源模式", `<span class="meta" id="modeNow"></span>`)}${field("随方案使用的模式", sel("power", { none: "保持原模式", ...modeOptions() }, p.power ?? "none"))}${p.power > 0 && p.power !== 171 ? field("为这个模式起个名字", input("modeName", cfg.mode_names[p.power] || "", "text", 'maxlength="24" placeholder="例如：均衡"')) : ""}<p>${p.power === 0 ? "风扇在固件基础转速之上增压，不能直接设定转速。每个风扇至少需要一条曲线。" : p.power === 171 ? "接通电源后由固件提升散热与性能，风扇可能变响。手动曲线会暂停，拔掉电源时恢复原档位。" : "不同机型的档位定义不同，选择固件模式会交给电脑自动调节风扇。"}</p>${p.power === 171 ? `<p class="warm" id="gHint" aria-live="polite"></p>` : ""}<div class="actions">${btn("stop", "恢复原模式", "arrow-counter-clockwise", "", !state.power)}${btn("fan", p.power === 171 ? "开启" + mode(171) : "应用散热设置", "check", "primary", !info.firmware || p.power === null)}</div></div><div class="card">${title("实时转速")}<div id="fanbrief"></div></div></div><div id="blocker">${conflict(true)}</div>
+<div class="split cooling-head"><div class="card stack tight">${title("散热设置")}
+${field("随方案使用的模式", sel("power", { none: "保持原模式", ...modeOptions() }, p.power ?? "none"))}
+${p.power > 0 && p.power !== 171 ? field("为这个模式起个名字", input("modeName", cfg.mode_names[p.power] || "", "text", 'maxlength="24" placeholder="例如：均衡"')) : ""}
+<p class="warm" id="gHint" aria-live="polite"></p>
+${has ? `<div class="row fan-presets">${btn("preset:normal", "均衡散热", "fan", selectedPreset("normal"))}${btn("preset:strong", "强劲散热", "gauge", selectedPreset("strong"))}${info.gmode ? btn("preset:g", mode(171), "lightning", "mini" + (p.power === 171 ? " chosen" : "")) : ""}${p.curves.length && Array.from({ length: info.fans }, (_, i) => i).some((i) => !p.curves.some((c) => c.fan === i)) ? btn("preset:fill", "补齐缺少的曲线", "plus", "mini") : ""}</div>` : ""}
+<p>${!info.firmware ? "授权后可选择散热预设并查看实际转速。" : p.power === 0 ? `已设置 ${new Set(p.curves.map((c) => c.fan)).size} / ${info.fans} 只风扇。按温度调整增压，应用后生效。` : p.power === 171 ? "插电时由固件提升散热与性能，拔电时恢复原档位。" : "选择散热预设会生成所有风扇的曲线；选择固件档位由电脑自动调速。"}</p>
+<div class="actions">${btn("restoreFans", "恢复原模式", "arrow-counter-clockwise", "", !state.power || state.calibrating)}${btn("fan", p.power === 171 ? "开启" + mode(171) : "应用散热设置", "check", "primary", !!fanBlock(p))}</div></div>
+<div class="card stack tight fan-live">${title("实时转速")}<strong class="accent" id="modeNow"></strong><div id="fanbrief"></div><div id="fanTemps" class="row"></div><p id="fanNote"></p></div></div>
+<div class="card between boost-summary"><div class="grow"><strong>处理器性能</strong><p id="boostSummary"></p></div>${btn("showBoost", "调整睿频", "lightning", "mini", live.cpuBoost < 0)}</div>
 ${
   has
     ? `<div class="card stack">${title("风扇曲线", btn("clearFan", "清除此风扇的曲线", "trash", "mini"))}<div class="fields">${field(
@@ -998,7 +1171,7 @@ ${
 <div class="between"><span class="meta" id="tempNow"></span><span class="meta">横轴 温度 °C　纵轴 增压 %</span></div><canvas class="curve" id="curve" aria-label="风扇温度曲线"></canvas><div id="points" class="row"></div><div class="row">${btn("newpoint", "插入节点", "plus", "mini")}${btn("delpoint", "移除节点", "minus", "mini")}${btn("defaultCurve", "还原默认曲线", "arrow-clockwise", "mini")}</div><p>点击空白处增加节点，拖动调整。右键可删除中间节点。编辑会选中手动模式，达到 95°C 时按满额增压处理。</p><details><summary>校准增压上限</summary>${field("当前风扇的增压上限（100–150）", input("limit", cfg.max_boost[fan] ?? 100, "number", 'min="100" max="150"'))}<p>默认 100。只有已获得本机的可靠校准值时才应提高。固件报告的最高转速：${info.maxrpm[fan] > 0 ? info.maxrpm[fan] + " RPM" : "未知"}。</p><div class="row">${btn("resetLimit", "恢复默认上限", "arrow-counter-clockwise", "mini")}${state.calibrating ? btn("stop", "停止校准", "stop", "mini") : btn("calibrate", "测量增压上限", "gauge", "mini", !live.ac)}</div></details></div>`
     : ""
 }
-<div class="card stack">${title("处理器睿频", btn("boost", "应用睿频策略", "lightning", "mini", live.cpuBoost < 0))}<p>允许处理器在需要时超过基础频率。关掉它通常能减少发热，也可能让大型应用变慢。会改动当前 Windows 电源计划。</p>${live.cpuBoost >= 0 ? `<div class="fields">${field("接通电源", sel("acBoost", boost, Math.floor(live.cpuBoost / 10)))}${field("电池供电", sel("dcBoost", boost, live.cpuBoost % 10))}</div>` : notice("当前电源计划未提供睿频选项。")}</div>
+<div class="card stack" id="boostCard">${title("处理器睿频", btn("boost", "应用睿频策略", "lightning", "mini", live.cpuBoost < 0))}<p>允许处理器在需要时超过基础频率。关掉它通常能减少发热，也可能让大型应用变慢。会改动当前 Windows 电源计划。</p>${live.cpuBoost >= 0 ? `<div class="fields">${field("接通电源", sel("acBoost", boost, Math.floor(live.cpuBoost / 10)))}${field("电池供电", sel("dcBoost", boost, live.cpuBoost % 10))}</div>` : notice("当前电源计划未提供睿频选项。")}</div>
 ${live.tcc > 0 || live.xmp >= 0 ? `<details class="card"><summary>高级固件设置</summary>${notice("这些设置可能影响稳定性，并在退出程序后保留。仅在了解本机限制时使用。", true)}${live.tcc > 0 ? line("处理器温度上限 °C", `<div class="row">${input("tcc", live.tcc, "number", `min="${info.tccMax - info.offset}" max="${info.tccMax}"`)}${btn("tcc", "应用", "", "mini")}</div>`, `${info.tccMax - info.offset} – ${info.tccMax}°C`) : ""}${live.xmp >= 0 ? line("内存 XMP", `<div class="row">${sel("xmp", ["关闭", "配置 1", "配置 2"], live.xmp)}${btn("xmp", "应用", "", "mini")}</div>`) : ""}</details>` : ""}</div>`;
 }
 function drawCurve() {
@@ -1213,7 +1386,7 @@ function guide() {
     ],
     [
       "怎样设置风扇？",
-      "优先使用固件自动档。自定义时，为每个风扇关联一个或多个温度传感器。横轴是温度，纵轴是在原有散热之上增加的力度。",
+      "在散热与性能中点“均衡散热”或“强劲散热”，再点“应用散热设置”并确认。观察各风扇增压和转速约 10 秒。“恢复原模式”只停止散热调节。手动编辑时每只风扇都需要曲线。",
     ],
     [
       "怎样停止？",
@@ -1245,21 +1418,36 @@ function update() {
     $("#capacity").textContent =
       live.ramTotal > 0 ? "　·　" + Math.round(live.ramTotal) + " GB 内存" : "";
   if ($("#fanbrief")) $("#fanbrief").innerHTML = fansHTML();
-  for (const el of $$("#powerbrief,#modeNow"))
-    el.textContent =
-      live.power >= 0 ? "当前：" + mode(live.power) : "未读取到固件模式";
+  for (const el of $$("#powerbrief,#modeNow")) el.textContent = liveMode();
+  if ($("#powerbrief") && live.conflicts?.length)
+    $("#powerbrief").textContent =
+      "未接管 · 请退出 " + live.conflicts.join("、");
   if ($("#gHint")) {
-    const reason = gReason();
+    const reason = fanBlock();
     $("#gHint").textContent = reason;
     $("#gHint").hidden = !reason;
-    $('[data-act="fan"]').disabled = !!reason || !!state.gActive;
+    $('[data-act="fan"]').disabled = !!reason || !!state.calibrating;
+    $("#fanTemps").innerHTML = thermalSensors()
+      .map(
+        (s) =>
+          `<span class="pill">${esc(sensorName(s.id))} ${pretty(s.id)} °C</span>`,
+      )
+      .join("");
+    $("#fanNote").textContent = state.paused
+      ? "显示已暂停，请到实时监测继续采样。"
+      : state.power
+        ? "转速会逐渐变化，请观察约 10 秒。"
+        : state.light
+          ? "当前只控制灯光，风扇还未接管。"
+          : "当前只读取转速。选择预设并应用后开始调节。";
+    $("#boostSummary").textContent = boostSummary() || "暂未读到当前睿频策略。";
   }
   if ($("#sensors")) table();
   if ($("#tempNow"))
     $("#tempNow").textContent =
       sensorName(temperature) + "　" + pretty(temperature) + " °C";
   if ($("#curve") && !$("#curve").matches(":active")) drawCurve();
-  if ($("#blocker")) $("#blocker").innerHTML = conflict(page === 2);
+  if ($("#blocker") && page !== 2) $("#blocker").innerHTML = conflict(false);
   paintKeys();
 }
 function pick(i) {
@@ -1382,6 +1570,14 @@ function action(key) {
     l = light(),
     val = (id) => +document.querySelector(`[data-val="${id}"]`).value;
   switch (act) {
+    case "preset":
+      return coolingPreset(arg);
+    case "showBoost":
+      $("#boostCard").scrollIntoView({
+        block: "center",
+        behavior: reducedMotion.matches ? "instant" : "smooth",
+      });
+      return;
     case "switchPermission": {
       if (active() || state.calibrating)
         return toast("请先停止硬件控制，再切换权限。", true);
@@ -1639,12 +1835,23 @@ function action(key) {
           () => {},
           "知道了",
         );
+      if (needsFan && fanBlock(p))
+        return modal(
+          "暂时无法应用散热",
+          fanBlock(p),
+          () => go(2),
+          "去设置散热",
+        );
       let text = [
         needsLight
           ? `灯光：${fx[l.zones[0].effect]}，亮度 ${l.brightness}%。停止后可能保留最后的颜色。`
           : "",
         needsLight && whole() ? "整块键盘将同步变色。" : "",
-        needsFan ? "电源：" + mode(p.power) + "。退出时尝试恢复原模式。" : "",
+        needsFan ? "散热：" + mode(p.power) + "。退出时尝试恢复原模式。" : "",
+        needsFan && p.power === 0
+          ? `将接管 ${info.fans} 只风扇，按温度变化调速。`
+          : "",
+        needsFan && p.power !== 0 ? boostSummary() : "",
         "先保存全部编辑，再发送以上设置。",
       ]
         .filter(Boolean)
@@ -1789,6 +1996,16 @@ window.receive = (m) => {
                 (_, i) => live.values["rpm:" + i],
               ),
               currentPower: live.power,
+              fanPercent: Array.from(
+                { length: info.fans },
+                (_, i) => live.values["percent:" + i],
+              ),
+              fanBoost: Array.from(
+                { length: info.fans },
+                (_, i) => live.values["boost:" + i],
+              ),
+              fanMode: $("#powerbrief")?.textContent,
+              cpuBoost: live.cpuBoost,
               keyboard: light()?.device ?? info.keyboard?.device ?? null,
               keyboardKind: info.keyboard?.kind,
               zones: light()?.zones.length ?? 0,
@@ -1832,7 +2049,13 @@ window.receive = (m) => {
       }
       dirty = false;
       render();
-      toast(m.recover ? "已恢复上次备份" : "已保存到本机");
+      toast(
+        m.recover
+          ? "已恢复上次备份"
+          : page === 2 && !afterSave
+            ? "已保存。点击应用散热设置后生效。"
+            : "已保存到本机",
+      );
       {
         let f = afterSave;
         afterSave = null;
@@ -1842,12 +2065,16 @@ window.receive = (m) => {
     case "state": {
       const before = state;
       state = m;
+      live.targets = m.targets || [];
       status();
+      if (cfg && [0, 2].includes(page)) update();
       if (
         !editing &&
         [2, 3, 4].includes(page) &&
         (before.paused !== m.paused ||
           before.power !== m.power ||
+          before.manual !== m.manual ||
+          before.gActive !== m.gActive ||
           before.calibrating !== m.calibrating ||
           before.auto !== m.auto ||
           before.applied !== m.applied)
