@@ -373,6 +373,71 @@ try {
   const desktopLens = p.locator("[data-val=widget_refraction]");
   assert.equal(await desktopLens.getAttribute("aria-checked"), "false");
   await desktopLens.click();
+  const widgetStyle = (key) =>
+    p.locator(`[data-val=widget_style][value=${key}]`);
+  assert.ok(await widgetStyle("glass").isChecked());
+  await widgetStyle("island").click();
+  assert.equal(await desktopLens.count(), 0);
+  await p
+    .locator(".widget-choices")
+    .screenshot({ path: path.join(root, "choices.png") });
+  await click("save");
+  const islandConfig = await p.evaluate(
+    () => window.cmds.filter((c) => c.op === "save").at(-1).config,
+  );
+  assert.equal(islandConfig.widget_style, "island");
+  assert.equal(islandConfig.widget_refraction, true);
+  await p.evaluate(
+    (config) => window.receive({ type: "init", info, layouts, config }),
+    islandConfig,
+  );
+  assert.ok(await widgetStyle("island").isChecked());
+  await click("minimize");
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).style), "island");
+  await p.mouse.move(0, 0);
+  await p.setViewportSize({ width: 228, height: 48 });
+  await p.evaluate(() =>
+    receive({ type: "widgetState", mini: true, island: true, pinned: false }),
+  );
+  assert.equal(
+    await p.evaluate(
+      () => window.cmds.filter((m) => m.op === "material").at(-1).refraction,
+    ),
+    false,
+  );
+  await p.mouse.move(110, 21);
+  await p.waitForFunction(() =>
+    window.cmds.some((m) => m.action === "peek" && m.open),
+  );
+  await p.setViewportSize({ width: 338, height: 178 });
+  await p.evaluate(() => receive({ type: "islandState", open: true }));
+  assert.match(await p.locator("#widget").innerText(), /RPM/);
+  await p.mouse.move(0, 0);
+  await p.waitForFunction(() =>
+    window.cmds.some((m) => m.action === "peek" && !m.open),
+  );
+  await p.setViewportSize({ width: 228, height: 48 });
+  await p.evaluate(() => receive({ type: "islandState", open: false }));
+  await p.locator("#widget").press("Enter");
+  assert.ok(await p.evaluate(() => window.cmds.at(-1).open));
+  await p.locator("#widget").press("Escape");
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).open), false);
+  await p.locator(".island-summary").dblclick();
+  assert.equal(await p.evaluate(() => window.cmds.at(-1).action), "expand");
+  await p.setViewportSize({ width: 1190, height: 790 });
+  await p.evaluate(() => receive({ type: "widgetState", mini: false }));
+  await widgetStyle("glass").click();
+  assert.ok(await widgetStyle("glass").isChecked());
+  await p.waitForFunction(
+    () => !document.querySelector("#toast").classList.contains("on"),
+  );
+  await p
+    .locator(".widget-choices")
+    .screenshot({ path: path.join(root, "choices-glass.png") });
+  console.log(
+    "PASS: glass/island selection, reload, privacy, pointer and keyboard, return",
+  );
+  await p.locator("#glassBlur").scrollIntoViewIfNeeded();
   assert.equal(await desktopLens.getAttribute("aria-checked"), "true");
   const track = await p.locator(".lg-slider").boundingBox();
   await p.mouse.move(track.x + 0.4 * track.width, track.y + track.height / 2);

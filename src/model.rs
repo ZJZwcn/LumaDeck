@@ -177,6 +177,7 @@ pub struct SensorPref {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub widget_style: WidgetStyle,
     pub profiles: Vec<Profile>,
     pub active: usize,
     pub prefs: BTreeMap<String, SensorPref>,
@@ -201,6 +202,13 @@ pub struct Config {
     pub max_boost: Vec<u8>,
     pub numblink: bool,
     pub auto_update: bool,
+}
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WidgetStyle {
+    #[default]
+    Glass,
+    Island,
 }
 fn default_blur() -> u8 {
     40
@@ -485,10 +493,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.glass_blur, 40);
+        assert_eq!(c.widget_style, WidgetStyle::Glass);
+        c.widget_style = WidgetStyle::Island;
+        c.widget_refraction = true;
         c.glass_blur = 0;
         c.check().unwrap();
         let imported: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
         assert_eq!(imported.glass_blur, 0);
+        assert_eq!(imported.widget_style, WidgetStyle::Island);
+        assert!(imported.widget_refraction);
         assert_eq!(imported.profiles[0].name, "工作");
         c.glass_blur = 101;
         assert!(c.check().is_err());

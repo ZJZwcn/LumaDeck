@@ -198,6 +198,7 @@ function defaults() {
     hotkeys: false,
     mini_widget: true,
     widget_refraction: false,
+    widget_style: "glass",
     g_key: !!info.dellG,
     mode_names: {},
     max_boost: [],
@@ -315,6 +316,7 @@ function initConfig(saved) {
   saved.g_key ??= !!info.dellG;
   saved.mini_widget ??= true;
   saved.widget_refraction ??= false;
+  if (saved.widget_style !== "island") saved.widget_style = "glass";
   if (info.dellG && saved.profiles[2]?.name === "游戏") {
     const old = { ...fresh.profiles[2], name: "游戏", power: null };
     // Only migrate the unmodified factory preset in the editor; saving stays explicit.
@@ -399,14 +401,72 @@ function lightFeedback() {
   el.querySelector("strong").textContent = label;
   el.querySelector("span").textContent = text;
 }
+let islandActive = false,
+  islandOpen = false,
+  islandTimer,
+  islandKeyboard = false;
+function peekIsland(open) {
+  clearTimeout(islandTimer);
+  if (!islandActive || morphing || islandOpen === open) return;
+  islandOpen = open;
+  const widget = $("#widget");
+  if (!open && widget.contains(document.activeElement))
+    widget.focus({ preventScroll: true });
+  widget.classList.toggle("opening", open);
+  widget.classList.remove("detailed");
+  widget.setAttribute("aria-expanded", String(open));
+  send("window", { action: "peek", open, animate: !reducedMotion.matches });
+}
+function schedulePeek(open) {
+  clearTimeout(islandTimer);
+  if (!islandActive || morphing || islandKeyboard || (open && windowDrag))
+    return;
+  islandTimer = setTimeout(() => peekIsland(open), open ? 155 : 310);
+}
 function widgetMount() {
   const el = $("#widget");
   if (el.childElementCount) return;
+  el.addEventListener("pointerenter", () => schedulePeek(true));
+  el.addEventListener("pointerleave", () => schedulePeek(false));
+  el.addEventListener("pointerdown", () => {
+    islandKeyboard = false;
+    clearTimeout(islandTimer);
+  });
+  el.addEventListener("pointerup", (e) => {
+    if (!islandActive || e.target.closest("button")) return;
+    if (e.pointerType === "touch" && !islandOpen) peekIsland(true);
+    else if (!islandOpen) schedulePeek(true);
+  });
+  el.addEventListener("keydown", (e) => {
+    if (!islandActive) return;
+    if (e.key === "Escape") {
+      islandKeyboard = false;
+      peekIsland(false);
+      e.preventDefault();
+    } else if (e.target === el && ["Enter", " ", "ArrowDown"].includes(e.key)) {
+      e.preventDefault();
+      islandKeyboard = true;
+      peekIsland(true);
+    } else if (e.key === "Tab") {
+      islandKeyboard = true;
+      if (!islandOpen) {
+        e.preventDefault();
+        peekIsland(true);
+      }
+    }
+  });
+  el.addEventListener("focusout", (e) => {
+    if (islandActive && !el.contains(e.relatedTarget)) {
+      islandKeyboard = false;
+      if (!el.matches(":hover")) schedulePeek(false);
+    }
+  });
   el.addEventListener("pointermove", (event) => {
     if (
       !mini ||
       morphing ||
       reducedMotion.matches ||
+      islandActive ||
       document.documentElement.dataset.material === "lens" ||
       cfg.solid ||
       reducedGlass.matches
@@ -428,7 +488,9 @@ function widgetMount() {
   });
   const pin =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3l7 7-3 1-4 5-1 4-9-9 4-1 5-4zM9 15l-6 6"/></svg>';
-  el.innerHTML = `<div class="w-top"><img alt="" draggable="false" src="../assets/mark.png"><strong>澄控</strong><span id="wStatus"></span><button class="plain frame-button" data-act="pinWidget" title="置顶挂件" aria-label="置顶挂件" aria-pressed="false">${pin}</button>${frameButton("hideWidget", "最小化到任务栏", "minus")}${frameButton("expandWidget", "展开澄控", "copy-simple")}</div><div class="w-stats">${["cpu", "gpu", "ram"].map((k, i) => `<div class="w-stat" style="--tone:var(--w${i})"><div>${icon(basic[k][1])}${["CPU", "GPU", "内存"][i]}</div><strong data-w="${k}">—</strong><svg class="trend" viewBox="0 0 90 24" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="grad-${k}" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".32"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path id="fill-${k}" fill="url(#grad-${k})"/><path id="line-${k}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg></div>`).join("")}</div><div class="w-bottom"><span id="wTemp"></span><span id="wFans"></span></div>`;
+  el.innerHTML = `<div class="island-summary">
+  ${["cpu", "gpu"].map((k, i) => `<div class="island-gauge" style="--tone:var(--w${i})"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle id="arc-${k}" cx="12" cy="12" r="9" pathLength="100"/></svg><span>${k.toUpperCase()}</span><strong id="pill-${k}">—</strong></div>`).join("")}
+  <span class="island-divider" aria-hidden="true"></span></div><div class="w-top"><img alt="" draggable="false" src="../assets/mark.png"><strong>澄控</strong><span id="wStatus"></span><button class="plain frame-button" data-act="pinWidget" title="置顶挂件" aria-label="置顶挂件" aria-pressed="false">${pin}</button>${frameButton("hideWidget", "最小化到任务栏", "minus")}${frameButton("expandWidget", "展开澄控", "copy-simple")}</div><div class="w-stats">${["cpu", "gpu", "ram"].map((k, i) => `<div class="w-stat" style="--tone:var(--w${i})"><div>${icon(basic[k][1])}${["CPU", "GPU", "内存"][i]}</div><strong data-w="${k}">—</strong><svg class="trend" viewBox="0 0 90 24" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="grad-${k}" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".32"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path id="fill-${k}" fill="url(#grad-${k})"/><path id="line-${k}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"/></svg></div>`).join("")}</div><div class="w-bottom"><span id="wTemp"></span><span id="wFans"></span></div>`;
 }
 function widgetUpdate() {
   if (!mini || !cfg) return;
@@ -441,6 +503,11 @@ function widgetUpdate() {
     const v = pretty(k),
       el = $(`[data-w="${k}"]`);
     el.textContent = v === "—" ? v : `${v}%`;
+    if (islandActive && k !== "ram") {
+      $("#pill-" + k).textContent = el.textContent;
+      $("#arc-" + k).style.strokeDashoffset =
+        100 - Math.min(100, Math.max(0, Number(v) || 0));
+    }
     const vs = (historyData[k] || []).slice(-30);
     const line =
       v === "—"
@@ -476,6 +543,7 @@ function widgetState(m) {
   const el = $("#widget");
   const root = document.documentElement;
   if (m.type === "widgetMotion") {
+    clearTimeout(islandTimer);
     clearTimeout(toastId);
     $("#toast").className = "";
     if (!mini) savedScroll = $("main").scrollTop;
@@ -487,14 +555,30 @@ function widgetState(m) {
   if (m.type === "widgetState") {
     morphing = false;
     mini = m.mini;
+    clearTimeout(islandTimer);
+    islandActive = mini && (m.island ?? cfg.widget_style === "island");
+    islandOpen = islandKeyboard = false;
+    root.classList.toggle("island-window", islandActive);
+    el.classList.remove("detailed", "opening");
+    if (islandActive) {
+      el.setAttribute(
+        "aria-label",
+        "灵动岛，悬停或按回车查看详情，双击返回澄控",
+      );
+      el.setAttribute("aria-expanded", "false");
+    } else {
+      el.setAttribute("aria-label", "实时性能挂件");
+      el.removeAttribute("aria-expanded");
+    }
     root.classList.remove("morphing", "shrinking");
     root.classList.toggle("mini-window", mini);
     el.hidden = !mini;
     updateGlass();
     if (mini) {
       widgetUpdate();
-      el.tabIndex = -1;
+      el.tabIndex = islandActive ? 0 : -1;
       el.focus({ preventScroll: true });
+      if (islandActive && el.matches(":hover")) schedulePeek(true);
     } else {
       root.classList.add("expanding");
       setTimeout(() => root.classList.remove("expanding"), 320);
@@ -728,7 +812,7 @@ function updateGlass() {
             : "拖动预览窗后景物，保存后记住";
   }
   const dark = root.dataset.theme !== "light";
-  const enabled = !solid;
+  const enabled = !solid && !islandActive;
   const refraction = !!(mini && cfg.widget_refraction && enabled);
   const motion = !reducedMotion.matches;
   const key = `${dark}:${enabled}:${value}:${devicePixelRatio}:${mini}:${refraction}:${motion}`;
@@ -1577,8 +1661,35 @@ function profiles() {
       : notice("没有匹配规则时，自动切回此方案。默认方案不能删除。")
   }<div class="actions">${btn("save", "保存方案", "floppy-disk")}${btn("apply", "应用当前方案", "play", "primary")}</div></div></div>${notice("自动切换只在本次运行期间生效。启用后将按应用和电源条件切换已保存的方案，保存更改会暂停自动切换。")}</div>`;
 }
+function widgetSettings() {
+  const enable = line(
+    "最小化为桌面挂件",
+    sw("mini_widget", cfg.mini_widget),
+    "点右上角的减号收起，双击挂件返回主窗口",
+  );
+  if (!cfg.mini_widget) return enable;
+  const island = cfg.widget_style === "island";
+  const option = (key, label, preview) => `<label class="style-choice">
+    <input type="radio" name="widget-style" data-val="widget_style" value="${key}" ${cfg.widget_style === key ? "checked" : ""}>
+    <span class="style-preview" aria-hidden="true">${preview}</span><span>${label}</span></label>`;
+  const glassPreview = `<i class="style-glass"><svg viewBox="0 0 60 14"><path d="M1 10L8 5L14 8L23 2L33 9L41 6L49 11L59 5"/></svg></i>`;
+  const islandPreview = `<i class="style-pill"><i></i><b></b><i></i><b></b></i>`;
+  return (
+    enable +
+    `<fieldset class="widget-choices"><legend>挂件形式</legend>
+    <div>${option("glass", "液态玻璃", glassPreview)}${option("island", "灵动岛", islandPreview)}</div>
+    <span class="sub">${island ? "屏幕上方显示 CPU、GPU 占用，悬停展开详情，移开自动收起。" : "常驻显示性能曲线、温度和风扇状态。"}</span></fieldset>` +
+    (island
+      ? ""
+      : line(
+          "挂件真实桌面折射",
+          sw("widget_refraction", cfg.widget_refraction),
+          "保存后生效。仅在挂件显示时读取背后区域，在本机处理。截图或录屏可能看不到挂件。",
+        ))
+  );
+}
 function settings() {
-  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${line("最小化为桌面挂件", sw("mini_widget", cfg.mini_widget), "点窗口右上角的减号收起，双击挂件展开")}${cfg.mini_widget ? line("挂件真实桌面折射", sw("widget_refraction", cfg.widget_refraction), "保存后生效。只在挂件显示时读取背后区域，仅在本机处理。截图或录屏可能看不到挂件。") : ""}${info.dellG ? line("Dell G 键 · Fn + F9", sw("g_key", cfg.g_key), "保存后生效，独立于其他快捷键。") + gKeyRow() : ""}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}<div class="between"><strong>${info.admin ? "管理员权限" : "普通用户权限"}</strong>${permissionButton()}</div>${deviceSummary()}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
+  return `<div class="stack"><div class="duo"><div class="card">${title("外观与启动")}${line("主题", sel("theme", { dark: "深海", light: "晴空", system: "跟随系统" }, cfg.theme))}${glassSettings()}${line("减少透明效果", sw("solid", cfg.solid))}${line("开机启动", sw("startup", info.startup), "单独设置，立即生效")}${line("开机时隐藏到托盘", sw("start_hidden", cfg.start_hidden))}${line("关闭窗口时保留托盘", sw("minimize", cfg.minimize), "退出请使用托盘菜单")}${widgetSettings()}${info.dellG ? line("Dell G 键 · Fn + F9", sw("g_key", cfg.g_key), "保存后生效，独立于其他快捷键。") + gKeyRow() : ""}${line("全局快捷键", sw("hotkeys", cfg.hotkeys), "保存后启用，会直接应用已保存的方案和模式。")}</div><div class="card">${title("节能与采样")}${line("刷新间隔", sel("interval", { 500: "0.5 秒", 1000: "1 秒", 1500: "1.5 秒", 2000: "2 秒", 5000: "5 秒", 10000: "10 秒" }, cfg.interval))}${line("读取硬盘温度", sw("disks", cfg.disks), "需管理员权限，重启软件后生效")}${line("空闲时调暗", sel("dim_idle", { 0: "从不", 60: "1 分钟", 180: "3 分钟", 300: "5 分钟", 600: "10 分钟" }, cfg.dim_idle))}${line("电池供电时关闭灯光", sw("off_dc", cfg.off_dc))}${line("电池供电时调暗", sw("dim_dc", cfg.dim_dc))}${line("电池供电时暂停动画", sw("pause_fx_dc", cfg.pause_fx_dc))}${line("电池供电时交还风扇", sw("pause_dc", cfg.pause_dc))}</div></div><div class="card stack">${title("设备管理", btn("rescan", "重启并检测", "arrows-clockwise", "mini"))}<div class="between"><strong>${info.admin ? "管理员权限" : "普通用户权限"}</strong>${permissionButton()}</div>${deviceSummary()}${line("固件控制", `<span class="pill">${info.firmware ? "已连接" : info.admin ? "不可用" : "需要管理员权限"}</span>`, `${info.fans} 个风扇 · ${info.sensors.length} 个温度传感器`)}${notice("退出时自动尝试恢复本次接管前的电源模式。键盘颜色、睿频策略和高级固件设置不会自动撤销。")}</div><div class="card stack">${title("配置备份")}<p>保存时会保留上一份有效配置。导入仅更新编辑区，保存前不会替换本机配置。</p><div class="row">${btn("export", "导出配置", "download-simple")}${btn("import", "导入配置", "upload-simple")}${btn("recover", "恢复上次备份", "clock-clockwise")}<input hidden id="file" type="file" accept="application/json,.json"></div></div><div class="between"><div class="row">${btn("hide", "隐藏到托盘", "tray-arrow-down")}${btn("quit", "完全退出", "power")}</div>${btn("save", "保存设置", "floppy-disk", "primary")}</div></div>`;
 }
 function guide() {
   return `<div class="stack"><div class="hero"><img class="orb" alt="" src="../assets/prism.webp"><div class="hero-info"><div class="eyebrow">LumaDeck · 0.1.5</div><h2>从一个场景开始</h2><p>先选方案，再调整灯光与散热。保存后，点击“应用当前方案”让它生效。</p><div class="actions">${btn("go:4", "编辑方案", "stack", "primary")}${btn("updates", "检查更新", "arrow-square-out")}</div></div></div><div class="card stack">${[
@@ -1772,6 +1883,13 @@ function change(el) {
     return;
   }
   if (k === "theme" || k === "solid") applyTheme();
+  if (k === "widget_style") {
+    const top = $("main").scrollTop;
+    render();
+    $("main").scrollTop = top;
+    $('[data-val="widget_style"]:checked')?.focus({ preventScroll: true });
+    return;
+  }
   if (k === "mini_widget" || k === "g_key") return render();
   if (el.type !== "checkbox" || k === "useCurve") render();
 }
@@ -1833,6 +1951,7 @@ function action(key) {
         return send("window", { action: "minimize" });
       return send("window", {
         action: act === "minimize" ? "widget" : "expand",
+        style: cfg.widget_style,
         animate: !reducedMotion.matches,
       });
     }
@@ -2189,6 +2308,13 @@ function action(key) {
 }
 window.receive = (m) => {
   switch (m.type) {
+    case "islandState":
+      if (islandActive && !morphing && islandOpen === m.open) {
+        $("#widget").classList.toggle("detailed", m.open);
+        if (islandKeyboard && m.open)
+          $('[data-act="pinWidget"]').focus({ preventScroll: true });
+      }
+      return;
     case "widgetState":
     case "widgetMotion":
     case "widgetPin":

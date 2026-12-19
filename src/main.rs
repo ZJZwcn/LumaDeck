@@ -7,7 +7,7 @@ mod widget;
 mod window;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use board::{Board, wide};
-use model::{Config, rgb};
+use model::{Config, WidgetStyle, rgb};
 use serde_json::{Value, json};
 use std::{
     fs, ptr,
@@ -108,7 +108,8 @@ fn main() {
     let startup = arg("--startup");
     let visual = arg("--visual-test");
     let lens_test = arg("--widget-glass-test");
-    let widget_test = lens_test || arg("--widget-test");
+    let island_test = arg("--widget-island-test");
+    let widget_test = island_test || lens_test || arg("--widget-test");
     let check = arg("--smoke-test") || visual || widget_test;
     let switching = arg("--switch-admin") || arg("--switch-normal");
     if switching && (check || startup || arg("--switch-admin") != (unsafe { elevated() } != 0)) {
@@ -147,7 +148,9 @@ fn main() {
     let proxy = el.create_proxy();
     let ui = el.create_proxy();
     let win = WindowBuilder::new()
-        .with_title(if lens_test {
+        .with_title(if island_test {
+            "LumaDeck Island Test"
+        } else if lens_test {
             "LumaDeck Lens Test"
         } else if visual {
             "LumaDeck Material Test"
@@ -166,7 +169,6 @@ fn main() {
     let mut glass = Some(window::Material::new(&win));
     let mut maximized = false;
     let mut compact = widget::Widget::default();
-    let mut entering = false;
     let mut widget_probe = Vec::<Value>::new();
     let mut ctx = WebContext::new(Some(engine::folder().join(if check {
         "Smoke"
@@ -218,7 +220,7 @@ fn main() {
     let started = last;
     let mut restart = false;
     let mut switching_now = false;
-    if widget_test && !lens_test {
+    if widget_test && !lens_test && !island_test {
         unsafe {
             tray_start(win.hwnd() as _);
             let registered = game_key(1) != 0;
@@ -252,6 +254,12 @@ fn main() {
             if let Some(m)=v.get("fromUi"){
                 if switching_now { return; }
                 match m["op"].as_str(){
+                    Some("smoke") if island_test=>{let _=view.evaluate_script(include_str!("../tests/widget-island.js"));},
+                    Some("stage") if island_test=>{
+                        if m["name"]=="ready"{win.set_visible(true);compact.chrome(&win,true);}
+                        let _=fs::write("island-stage.json",m.to_string());
+                        if m["name"]=="finished" || m["name"]=="error"{send(json!({"op":"quit"}));}
+                    },
                     Some("smoke") if lens_test=>{
                         let _=view.evaluate_script(include_str!("../tests/widget-glass.js"));
                     },
@@ -260,7 +268,7 @@ fn main() {
                         let _=fs::write("lens-stage.json",m.to_string());
                         if m["name"]=="finished"{send(json!({"op":"quit"}));}
                     },
-                    Some("widgetProbe") if lens_test=>{},
+                    Some("widgetProbe") if lens_test || island_test=>{},
                     Some("smoke") if widget_test=>{
                         widget_probe.push(json!({"width":win.inner_size().width,"height":win.inner_size().height,"css":m["width"],"customSelect":m["customSelect"]}));
                         let _=view.evaluate_script("action('minimize')");
@@ -271,16 +279,20 @@ fn main() {
                         else {let _=fs::write("widget-test.json",json!(widget_probe).to_string());send(json!({"op":"quit"}));}
                     },
                     Some("window") if (!check || widget_test) && (m["action"]=="widget" || m["action"]=="expand")=>{
-                        entering=if compact.busy(){entering}else{m["action"]=="widget"};
-                        if compact.change(&win,entering,m["animate"]!=false){
+                        let entering=m["action"]=="widget";
+                        let style=if m["style"]=="island" {WidgetStyle::Island}else{WidgetStyle::Glass};
+                        if compact.change(&win,entering,m["animate"]!=false,style){
                             if let Some(g)=glass.as_mut(){g.stop(&win);}
                             show(json!({"type":"widgetMotion","mini":entering}));
                             *flow=ControlFlow::WaitUntil(Instant::now());
-                        }else if !compact.busy(){show(json!({"type":"widgetState","mini":compact.active(),"pinned":compact.pinned}));}
+                        }else if !compact.busy(){show(json!({"type":"widgetState","mini":compact.active(),"island":compact.island(),"pinned":compact.pinned}));}
                     },
-                    Some("window") if compact.active() && (!check || lens_test && m["action"]=="pin")=>{
+                    Some("window") if m["action"]=="peek" && (!check || island_test)=>{
+                        if compact.peek(&win,m["open"]==true,m["animate"]!=false){*flow=ControlFlow::WaitUntil(Instant::now());}
+                    },
+                    Some("window") if compact.active() && (!check || (lens_test || island_test) && m["action"]=="pin")=>{
                         if !compact.busy(){match m["action"].as_str(){
-                            Some("drag")=>window::command(&win,m),
+                            Some("drag")=>{window::command(&win,m);compact.moved(&win);},
                             Some("pin")=>{compact.toggle_pin(&win);show(json!({"type":"widgetPin","pinned":compact.pinned}));},
                             Some("minimize")=>win.set_minimized(true),_=>{}
                         }}
@@ -300,8 +312,11 @@ fn main() {
                         show(json!({"type":"gameKeyStatus","registered":registered,"enabled":enabled}));
                     },
                     Some("material")=>{
-                        let permitted=compact.active() && !compact.busy() && (lens_test || (!check && cfg.widget_refraction));
-                        if let Some(g) = glass.as_mut() && let Some(reply)=g.configure(&win,m,permitted,lens_test) {show(reply);}
+                        let permitted=compact.active() && !compact.island() && !compact.busy() && (lens_test || (!check && cfg.widget_refraction));
+                        if let Some(g) = glass.as_mut() && let Some(reply)=g.configure(&win,m,permitted,lens_test) {
+                            if compact.island() && !compact.busy(){compact.chrome(&win,true);}
+                            show(reply);
+                        }
                     },
                     _ if check=>{},
                     Some("window")=>window::command(&win,m),
@@ -364,13 +379,17 @@ fn main() {
             }
         },
         Event::MainEventsCleared if compact.busy()=>{
-            if compact.step(&win,entering){show(json!({"type":"widgetState","mini":compact.active(),"pinned":compact.pinned}));}
+            match compact.step(&win){
+                Some(widget::Transition::Peek(open))=>show(json!({"type":"islandState","open":open})),
+                Some(_)=>show(json!({"type":"widgetState","mini":compact.active(),"island":compact.island(),"pinned":compact.pinned})),
+                None=>{}
+            }
         },
         Event::MainEventsCleared if last.elapsed()>Duration::from_millis(120)=>{
             last=Instant::now();if switching_now{return;}
             if check{if started.elapsed()>Duration::from_secs(if lens_test{35}else{20}){*flow=ControlFlow::Exit;}}else{
                 let code=unsafe{tray_next()};match code{
-                    1000..=1999=>{win.set_visible(true);win.set_minimized(false);win.set_focus();if compact.active(){if let Some(g)=glass.as_mut(){g.stop(&win);}entering=false;compact.change(&win,false,false);show(json!({"type":"widgetMotion","mini":false}));}
+                    1000..=1999=>{win.set_visible(true);win.set_minimized(false);win.set_focus();if compact.active(){if let Some(g)=glass.as_mut(){g.stop(&win);}compact.change(&win,false,false,WidgetStyle::Glass);show(json!({"type":"widgetMotion","mini":false}));}
                     if code>1000{show(json!({"type":"select","id":tray.get((code-1001)as usize)}))}},
                     2000.. =>send(json!({"op":"reset","id":if code>2000{tray.get((code-2001)as usize)}else{None}})),
                     10=>send(json!({"op":"pause"})),12=>send(json!({"op":"stop"})),13=>send(json!({"op":"quit"})),126=>{if registered && last_game.is_none_or(|t| t.elapsed()>=Duration::from_millis(750)) {last_game=Some(Instant::now());send(json!({"op":"gameKey"}));}},100..=127=>send(json!({"op":"hotkey","n":code-100})),_=>{}
